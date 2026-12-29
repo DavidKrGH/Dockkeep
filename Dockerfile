@@ -1,7 +1,7 @@
 # Base-Images auf Digest gepinnt, damit ein Rebuild desselben Commits dasselbe
 # Artefakt ergibt. Der Tag bleibt zur Lesbarkeit stehen, bindend ist der Digest.
 # Dependabot haelt die Digests aktuell.
-FROM restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510 AS restic-bin
+FROM restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e772723538211b31555a AS restic-bin
 FROM rclone/rclone:v1.75-stable@sha256:03c74334e3fb4c807943a15b84a598c0704a673020f5bdc0b62194b1106ce276 AS rclone-bin
 FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv-bin
 
