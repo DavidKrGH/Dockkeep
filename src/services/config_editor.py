@@ -3,10 +3,10 @@
 import asyncio
 import logging
 import threading
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 from datetime import datetime, timedelta
 from functools import wraps
-from typing import Any, cast
+from typing import Any, Concatenate, cast
 
 import tomlkit
 from tomlkit.toml_document import TOMLDocument
@@ -58,13 +58,17 @@ _RESERVED_JOB_NAMES = {"_system", "__dockkeep_adhoc_restore__"}
 _RESERVED_EDITOR_SEGMENTS = {"new"}
 
 
-def _serialized_write(method: Any) -> Any:
+def _serialized_write[**P](
+    method: Callable[Concatenate["ConfigEditorService", P], dict[str, Any]],
+) -> Callable[Concatenate["ConfigEditorService", P], dict[str, Any]]:
     """Serialize one structured read-modify-write operation per service."""
 
     @wraps(method)
-    def wrapper(self: "ConfigEditorService", *args: object, **kwargs: object) -> dict[str, Any]:
+    def wrapper(
+        self: "ConfigEditorService", /, *args: P.args, **kwargs: P.kwargs
+    ) -> dict[str, Any]:
         with self._write_lock:
-            return cast(dict[str, Any], method(self, *args, **kwargs))
+            return method(self, *args, **kwargs)
 
     return wrapper
 

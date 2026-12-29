@@ -950,8 +950,8 @@ def cmd_show_logs(args: argparse.Namespace) -> int:
     if tail_n is not None:
         tail_lines: deque[str] = deque(maxlen=max(tail_n, 0))
         found_any = False
-        for date in reversed(dates):
-            log_file = log_dir / f"{date.strftime('%Y-%m-%d')}.log"
+        for day in reversed(dates):
+            log_file = log_dir / f"{day.strftime('%Y-%m-%d')}.log"
             if log_file.exists():
                 found_any = True
                 try:
@@ -968,12 +968,12 @@ def cmd_show_logs(args: argparse.Namespace) -> int:
         return EXIT_SUCCESS
 
     found_any = False
-    for date in dates:
-        log_file = log_dir / f"{date.strftime('%Y-%m-%d')}.log"
+    for day in dates:
+        log_file = log_dir / f"{day.strftime('%Y-%m-%d')}.log"
         if not log_file.exists():
             continue
         found_any = True
-        date_str = date.strftime("%Y-%m-%d")
+        date_str = day.strftime("%Y-%m-%d")
         print(f"=== Logs for {job_name} ({date_str}) ===\n")
         try:
             content = log_file.read_text(encoding="utf-8")
