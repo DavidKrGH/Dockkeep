@@ -1,14 +1,15 @@
 name: Build and Publish Docker Image
 
+# Veroeffentlicht wird nur bei einem Versions-Tag (oder manuell). Ein Merge nach
+# main baut kein Image; Pull Requests bauen es zur Probe, ohne zu pushen.
 on:
   push:
-    branches: [main]
     tags: ["v*.*.*"]
   pull_request:
     branches: [main]
-  # Manueller Ausloeser als Rueckfallebene, wenn ein Push keinen Lauf erzeugt.
-  # Aus einem Branch heraus entstehen die Tags des Branches und latest, aus
-  # einem Tag heraus zusaetzlich die Semver-Tags.
+  # Manueller Ausloeser. Aus einem Branch heraus entsteht nur der Tag des
+  # Branches (z. B. `main`, um einen Stand vor dem Release zu testen), aus einem
+  # Versions-Tag heraus dieselben Tags wie beim Push: Semver und latest.
   workflow_dispatch:
 
 env:
@@ -40,12 +41,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # `latest` setzt metadata-action bei Semver-Tags selbst (flavor
+          # latest=auto), Vorabversionen wie v1.2.0-rc1 ausgenommen.
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
