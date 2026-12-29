@@ -377,8 +377,7 @@ All images are `linux/amd64`.
 
 | Tag | Meaning |
 |---|---|
-| `latest` | Latest build of the default branch |
-| `main` | Branch build (same content as `latest`) |
+| `latest` | Latest release |
 | `1.2.3` | Exact release — published from version tags |
 | `1.2` | Latest patch of that minor release |
 
