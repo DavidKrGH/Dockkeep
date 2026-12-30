@@ -517,3 +517,40 @@ async def test_backup_to_repo_passes_password_file_to_resolve_env(
     mock_resolve.assert_called_once_with(
         config.credentials.password, config.credentials.password_file
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("accessible", [True, False])
+async def test_auto_init_never_replaces_known_repository(
+    mocker: MockerFixture, caplog: pytest.LogCaptureFixture, accessible: bool
+) -> None:
+    config = ResolvedBackupConfig(
+        repository="/backups/test",
+        credentials=ResolvedCredentials(password="secret"),
+        execution=ResolvedExecutionConfig(auto_init=True),
+    )
+    executor = BackupExecutor(
+        "test-job", ["/data"], is_known_repository=lambda repository: repository == "/backups/test"
+    )
+    mocker.patch("src.executors.backup.async_check_repository", return_value=accessible)
+    ensure_mock = mocker.patch("src.executors.backup.async_ensure_repository")
+    mocker.patch.object(executor, "run_subprocess", return_value=True)
+
+    assert await executor._backup_to_repo("/backups/test", config) is accessible
+    ensure_mock.assert_not_called()
+    assert ("does not create a new one" in caplog.text) is not accessible
+
+
+@pytest.mark.anyio
+async def test_auto_init_creates_unknown_repository(mocker: MockerFixture) -> None:
+    config = ResolvedBackupConfig(
+        repository="/backups/new",
+        credentials=ResolvedCredentials(password="secret"),
+        execution=ResolvedExecutionConfig(auto_init=True),
+    )
+    executor = BackupExecutor("test-job", ["/data"], is_known_repository=lambda _: False)
+    ensure_mock = mocker.patch("src.executors.backup.async_ensure_repository", return_value=True)
+    mocker.patch.object(executor, "run_subprocess", return_value=True)
+
+    assert await executor._backup_to_repo("/backups/new", config) is True
+    ensure_mock.assert_awaited_once()

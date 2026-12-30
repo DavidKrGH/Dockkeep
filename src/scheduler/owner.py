@@ -56,6 +56,7 @@ class SchedulerOwnerManager:
         on_backup_success: (
             Callable[[str, str, BackupRunStatsContext], Awaitable[object]] | None
         ) = None,
+        is_known_repository: Callable[[str], bool] | None = None,
     ) -> None:
         """Initialize the manager."""
         self.config_path = config_path
@@ -69,6 +70,7 @@ class SchedulerOwnerManager:
         self.status_writer = status_writer or SchedulerStatusWriter(lock_dir)
         self.appdata_dir = appdata_dir
         self._on_backup_success = on_backup_success
+        self._is_known_repository = is_known_repository
         self.started_at = datetime.now(UTC)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -180,6 +182,7 @@ class SchedulerOwnerManager:
                     self.appdata_dir / "appdata.db" if self.appdata_dir is not None else None
                 ),
                 on_backup_success=self._on_backup_success,
+                is_known_repository=self._is_known_repository,
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("Scheduler setup failed during startup")

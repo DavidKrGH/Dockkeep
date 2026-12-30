@@ -96,6 +96,7 @@ def create_app(config_path: Path, appdata_dir: Path | None = None) -> FastAPI:
             config_path,
             appdata_dir=resolved_appdata_dir,
             on_backup_success=app.state.services.backup_stats_collector.collect_and_store_async,
+            is_known_repository=app.state.services.backup_stats_collector.is_known_repository,
         )
         app.state.scheduler_owner_manager = manager
         manager.start_background()

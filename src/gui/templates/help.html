@@ -263,8 +263,13 @@
       <div>
         <dt>Deletion guard</dt>
         <dd>A deleting sync refuses to start when the local source is missing, not a directory, empty, or
-          unreadable; the run fails and names the source in the log instead of clearing the remote. An
-          unmounted volume therefore cannot wipe the target.</dd>
+          unreadable; the run fails and names the source in the log instead of clearing the remote.</dd>
+      </div>
+      <div>
+        <dt>Repository guard</dt>
+        <dd>If the source is a Restic repository, copy and sync only run when the target is empty or holds
+          the same repository. A different repository at the target is never overwritten: the run fails and
+          nothing changes. To start over on purpose, use a new target or empty the old one yourself.</dd>
       </div>
       <div>
         <dt>Own schedule</dt>

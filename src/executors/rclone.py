@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..models.resolved_config import ResolvedRcloneSyncTaskConfig
 from ..utils.rclone import async_check_remote
+from ..utils.repository_guard import async_target_is_safe
 from .base import BaseExecutor
 
 
@@ -11,18 +12,28 @@ class RcloneExecutor(BaseExecutor):
     """Runs configured rclone copy/sync tasks.
 
     ``sync_delete=True`` uses destructive ``rclone sync`` and is guarded by a
-    local-source readability/non-empty check before process startup.
+    local-source readability/non-empty check before process startup. A Restic
+    repository at the target is never overwritten with different data.
     """
 
-    def __init__(self, job_name: str, dry_run: bool = False, timeout: int | None = None) -> None:
+    def __init__(
+        self,
+        job_name: str,
+        dry_run: bool = False,
+        timeout: int | None = None,
+        restic_env: dict[str, str] | None = None,
+    ) -> None:
         """Initialisiert den RcloneExecutor.
 
         Args:
             job_name: Name des Jobs für Logging.
             dry_run: Wenn True, wird --dry-run an rclone übergeben.
             timeout: Timeout in Sekunden für den rclone-Subprozess. None = kein Timeout.
+            restic_env: Umgebung mit dem Passwort des Quell-Repositories, falls
+                die Quelle ein bekanntes Restic-Repository ist.
         """
         super().__init__(job_name, dry_run=dry_run, timeout=timeout)
+        self._restic_env = restic_env
 
     async def execute(self, config: ResolvedRcloneSyncTaskConfig) -> bool:
         """Führt den Rclone-Sync-Task aus.
@@ -41,6 +52,16 @@ class RcloneExecutor(BaseExecutor):
 
         subcommand = "sync" if config.sync_delete else "copy"
         if config.sync_delete and not self._source_is_safe_for_sync(config.source):
+            return False
+
+        if not await async_target_is_safe(
+            config.source,
+            config.target,
+            sync_delete=bool(config.sync_delete),
+            restic_env=self._restic_env,
+            timeout=self._timeout,
+            log=self.logger,
+        ):
             return False
 
         self.logger.info("Starting rclone %s: %s → %s", subcommand, config.source, config.target)

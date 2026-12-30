@@ -230,7 +230,7 @@ _SYNC_DELETE_PANEL: dict[str, Any] = {
         "When enabled, rclone sync may delete target files that no longer exist at the source.",
         (
             "Dockkeep blocks delete-sync runs for empty, missing, or unreadable "
-            "local source directories."
+            "local source directories, and never overwrites a different Restic repository."
         ),
         "Use this only when the target should mirror the source.",
     ),
