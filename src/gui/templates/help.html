@@ -267,9 +267,9 @@
       </div>
       <div>
         <dt>Repository guard</dt>
-        <dd>If the source is a Restic repository, copy and sync only run when the target is empty or holds
-          the same repository. A different repository at the target is never overwritten: the run fails and
-          nothing changes. To start over on purpose, use a new target or empty the old one yourself.</dd>
+        <dd>If the source is a Restic repository, a different Restic repository at the target is never
+          overwritten: the run fails and nothing changes. Everything else works as usual, so a deleting sync
+          removes all other files that are not in the source. To start over on purpose, use a new target or empty the old one yourself.</dd>
       </div>
       <div>
         <dt>Own schedule</dt>

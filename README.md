@@ -728,13 +728,18 @@ is missing, not a directory, empty, or unreadable, and fails the run instead of
 clearing the remote.
 
 **Restic repositories are protected.** When the source is a local Restic
-repository, Dockkeep checks the target before every copy or sync. The task runs
-if the target is empty or holds the same repository, and fails without changing
-anything if it holds a different one or cannot be checked. A deleting sync of
+repository, Dockkeep checks the target before every copy or sync. The task fails
+without changing anything if the target holds a different Restic repository or
+cannot be checked. Otherwise it runs as usual: with `sync_delete = true`,
+everything at the target that is not in the source is deleted. A deleting sync of
 ordinary files likewise refuses a target that contains a Restic repository. The
 check covers a repository that is itself the source or target directory, not
 repositories nested deeper inside it. It uses `rclone.conf` and the `RCLONE_*`
 environment, but not a task's extra arguments.
+
+After a repository format upgrade, Dockkeep needs the password to recognise the
+repository. It only uses the password of a backup in the same job, so keep the
+Rclone task in the job that writes the repository.
 
 To start over with a new repository on purpose, give the task a new target, or
 empty the old one yourself.
@@ -1195,6 +1200,7 @@ history, this container — is convenience.
 | Run ended as *skipped* or *lock error* | Another run holds the same repository or Rclone endpoint. Scheduled runs report *skipped*, manual ones *lock error*. Stagger the schedules or merge them into one workflow. |
 | Restic reports the repository is locked | A previous process died. `dk shell <job>.backup.<name>` then `restic unlock`. |
 | "contains a different Restic repository" | The source repository was re-created, or the task points at the wrong target. Do not clear the target before you know which one is right: it may be your only good copy. See [Rclone remotes](#rclone-remotes). |
+| "could not confirm that … are the same Restic repository" | The target could not be read, or the `config` files differ and the job has no password to compare the repositories, for example after a format upgrade. See [Rclone remotes](#rclone-remotes). |
 | Config change appears to do nothing | The save was rejected: the last valid configuration stays active. Check the error in the editor or run `dk config validate`. |
 | Unknown field error on load | Field names are validated strictly — check the editor field or the annotated example config. A classic one: `sources` in `[jobs.<job>.backup]`; it belongs to the individual backup. |
 | Config rejected because a file "does not exist" | `password_file`, `source_files`, `exclude_files`, and `filter_from` must exist when the configuration is loaded. Create the file (an empty one is fine) or remove the field. |

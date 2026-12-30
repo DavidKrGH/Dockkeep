@@ -120,19 +120,27 @@ def test_same_config_bytes_need_no_password(commands: FakeCommands, repo: Path) 
 
 
 @pytest.mark.parametrize("sync_delete", [True, False])
-@pytest.mark.parametrize("env", [None, ENV])
 def test_different_repository_is_refused(
     commands: FakeCommands,
     repo: Path,
     caplog: pytest.LogCaptureFixture,
     sync_delete: bool,
-    env: dict[str, str] | None,
 ) -> None:
     commands.listing = REPO_LISTING
     commands.target_config = b"other"
     commands.ids = {str(repo): "aaa", f"rclone:{TARGET}": "bbb"}
-    assert not is_safe(repo, sync_delete=sync_delete, env=env)
+    assert not is_safe(repo, sync_delete=sync_delete, env=ENV)
     assert "different Restic repository" in caplog.text
+
+
+def test_differing_config_without_password_is_refused_as_unconfirmed(
+    commands: FakeCommands, repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    commands.listing = REPO_LISTING
+    commands.target_config = b"other"
+    assert not is_safe(repo)
+    assert "could not confirm" in caplog.text
+    assert "different Restic repository" not in caplog.text
 
 
 def test_upgraded_repository_is_recognised_by_id(commands: FakeCommands, repo: Path) -> None:

@@ -97,7 +97,8 @@ async def async_target_is_safe(
     except (OSError, RepositoryProbeError) as exc:
         log.error(
             "Refusing rclone task: could not confirm that %s and %s are the same "
-            "Restic repository (%s). Nothing was changed.",
+            "Restic repository: %s. Nothing was changed. Do not empty the target before "
+            "you have checked it, it may be your only good copy.",
             source,
             target,
             exc,
@@ -135,7 +136,10 @@ async def _is_same_repository(
     if (source / "config").read_bytes() == await _read_target_config(target, timeout):
         return True
     if restic_env is None:
-        return False
+        raise RepositoryProbeError(
+            "their config files differ, and this job has no backup with the password "
+            "to compare the repository IDs"
+        )
     source_id = await _repository_id(str(source), restic_env, timeout)
     try:
         target_id = await _repository_id(f"rclone:{target}", restic_env, timeout)
