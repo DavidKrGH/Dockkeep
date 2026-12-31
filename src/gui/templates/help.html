@@ -482,7 +482,7 @@
       Which events a task triggers comes from its notify-on-success, notify-on-error, and notify-on-skipped
       settings, inherited global -&gt; job -&gt; task. The optional event list per provider only narrows that
       down; it can never produce an event the task does not trigger. Notify-on-error covers every failing
-      status, cancelled runs never notify.
+      status, cancelled runs never notify. The message for a failed workflow names the failed steps.
     </p>
     <p class="help-copy">
       An optional global report schedule sends a periodic summary of finished runs. It is evaluated by the

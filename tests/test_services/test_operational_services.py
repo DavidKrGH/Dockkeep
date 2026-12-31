@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.core.job_runner import BackupRunStatsContext
+from src.core.job_runner import BackupRunStatsContext, RunFailedError
 from src.core.locking import JobAlreadyRunningError, ResourceLockManager, resource_for_repository
 from src.core.subprocesses import CommandResult
 from src.services.appdata_schema import connect_appdata_db
@@ -1074,6 +1074,23 @@ def test_run_service_uses_trigger_config_snapshot_and_tracks_task(tmp_path: Path
         assert runner_cls.call_args.args[0] == "demo"
         assert "local" in runner_cls.call_args.args[1].backup
         assert record.status.value in {"running", "success"}
+
+    asyncio.run(scenario())
+
+
+def test_run_service_records_failure_reason(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    _write_repo_config(config_path)
+    manager = RunManager()
+    service = RunService(ConfigService(config_path), manager, tmp_path / "locks", tmp_path / "logs")
+
+    async def scenario() -> None:
+        with patch("src.services.runs.JobRunner") as runner_cls:
+            runner_cls.return_value.run_backup = AsyncMock(return_value=False)
+            runner_cls.return_value.raise_for_failure_reason.side_effect = RunFailedError("reason")
+            record = await service.start_run("demo.backup.local")
+            await manager.join(record.run_id)
+        assert (record.status.value, record.error) == ("failed", "reason")
 
     asyncio.run(scenario())
 

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from uuid import uuid4
 
-from ..core.job_runner import UnexpectedRunError
+from ..core.job_runner import RunFailedError, UnexpectedRunError
 from ..core.locking import JobAlreadyRunningError
 from ..notifications.context import NotificationContext
 from .errors import ConfigServiceError, NotFoundServiceError, ServiceError
@@ -273,6 +273,8 @@ class RunManager:
             await self._finish(record, status, error=str(exc))
         except ConfigServiceError as exc:
             await self._finish(record, RunStatus.CONFIG_ERROR, error=str(exc))
+        except RunFailedError as exc:
+            await self._finish(record, RunStatus.FAILED, error=str(exc))
         except UnexpectedRunError as exc:
             await self._finish(record, RunStatus.UNEXPECTED_ERROR, error=exc.error or str(exc))
         except Exception as exc:

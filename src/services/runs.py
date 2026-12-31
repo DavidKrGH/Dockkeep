@@ -662,7 +662,10 @@ class RunService:
             lock_retry_count=config.global_.lock_retry_count,
             lock_retry_delay=config.global_.lock_retry_delay,
         )
-        return await _run_parsed_task_selector(runner, parsed)
+        success = await _run_parsed_task_selector(runner, parsed)
+        if not success:
+            runner.raise_for_failure_reason()
+        return success
 
 
 def parse_task_selector(task_selector: str) -> ParsedTaskSelector:

@@ -650,6 +650,7 @@ class CronScheduler:
                 self.logger.error(
                     "Backup '%s.backup.%s' finished with errors", job_name, backup_name
                 )
+                runner.raise_for_failure_reason()
             return success
 
         return operation
@@ -724,6 +725,7 @@ class CronScheduler:
                 raise
             if not success:
                 self.logger.error("Workflow '%s.%s' finished with errors", job_name, workflow_name)
+                runner.raise_for_failure_reason()
             return success
 
         return operation
@@ -794,6 +796,7 @@ class CronScheduler:
                 self.logger.error(
                     "Rclone '%s.rclone.%s' finished with errors", job_name, rclone_name
                 )
+                runner.raise_for_failure_reason()
             return success
 
         return operation

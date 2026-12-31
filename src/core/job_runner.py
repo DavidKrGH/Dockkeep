@@ -41,6 +41,14 @@ class UnexpectedRunError(Exception):
         self.error = error
 
 
+class RunFailedError(Exception):
+    """Carries the reason of a failed run to a surrounding ``RunManager``.
+
+    The run is recorded as a plain ``failed``; the reason ends up in the run
+    history and in notifications.
+    """
+
+
 @dataclass(frozen=True)
 class BackupRunStatsContext:
     """Successful restic substep context for artifact/stat post-processing."""
@@ -158,6 +166,11 @@ class JobRunner:
             on_step_finished=self._finish_run_step,
             is_known_repository=is_known_repository,
         )
+
+    def raise_for_failure_reason(self) -> None:
+        """Raise ``RunFailedError`` if the last run failed for a reason worth reporting."""
+        if self._engine.failure_reason is not None:
+            raise RunFailedError(self._engine.failure_reason)
 
     async def run_backup(self, backup_name: str) -> bool:
         with log_task_context(f"backup.{backup_name}"):
@@ -367,6 +380,7 @@ class JobRunner:
 
     async def _run_with_job_hooks(self, operation: Callable[[], Awaitable[bool]]) -> bool:
         if not await self._engine.run_job_hooks("pre"):
+            self._engine.failure_reason = "Job pre-hook failed"
             await self._engine.run_job_hooks("on_error")
             return False
 

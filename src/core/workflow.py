@@ -48,6 +48,7 @@ class WorkflowEngine:
         self._on_step_started = on_step_started
         self._on_step_finished = on_step_finished
         self._is_known_repository = is_known_repository
+        self.failure_reason: str | None = None
 
     async def execute_workflow(self, workflow_name: str, workflow: ResolvedWorkflowConfig) -> bool:
         """Führt alle Steps eines Workflows sequenziell aus, umgeben von Hooks.
@@ -76,6 +77,7 @@ class WorkflowEngine:
         if not await self._run_hooks(
             workflow.hooks.pre_hooks, f"workflow '{workflow_name}' pre", timeout=hook_t
         ):
+            self.failure_reason = "Workflow pre-hook failed"
             await self._run_hooks(
                 workflow.hooks.on_error_hooks,
                 f"workflow '{workflow_name}' on_error",
@@ -96,6 +98,7 @@ class WorkflowEngine:
                     continue
 
                 if not success:
+                    self.failure_reason = f"Step {i} of {total} failed: {step}, workflow aborted"
                     self.logger.error("  [%d/%d] FAILED: %s — workflow aborted", i, total, step)
                     await self._run_hooks(
                         workflow.hooks.on_error_hooks,
@@ -108,9 +111,10 @@ class WorkflowEngine:
 
         if failed_steps:
             log_blank_line(self.logger)
-            self.logger.error(
-                "  %d of %d steps failed: %s", len(failed_steps), total, ", ".join(failed_steps)
+            self.failure_reason = (
+                f"{len(failed_steps)} of {total} steps failed: {', '.join(failed_steps)}"
             )
+            self.logger.error("  %s", self.failure_reason)
             await self._run_hooks(
                 workflow.hooks.on_error_hooks,
                 f"workflow '{workflow_name}' on_error",

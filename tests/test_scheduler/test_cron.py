@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from src.core.job_runner import RunFailedError
 from src.core.locking import JobAlreadyRunningError, SchedulerAlreadyRunningError, SchedulerLock
 from src.models.config import RawAppConfig
 from src.models.resolve import resolve_config
@@ -781,6 +782,32 @@ def test_run_backup_failure_marks_failed(scheduler: CronScheduler) -> None:
             await scheduler._run_backup(scheduler.config, "test-job", "local")
             await _drain_manager(scheduler._run_manager)
         assert records[0].status == RunStatus.FAILED
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("start", "runner_method", "task"),
+    [
+        ("_run_backup", "run_backup", "local"),
+        ("_run_workflow", "run_workflow", "nightly"),
+        ("_run_rclone", "run_step", "offsite"),
+    ],
+)
+def test_scheduled_run_records_failure_reason(
+    scheduler: CronScheduler, start: str, runner_method: str, task: str
+) -> None:
+    async def run() -> None:
+        scheduler._run_manager, records = _recording_run_manager()
+        with (
+            patch("src.scheduler.cron.JobRunner") as mock_cls,
+            patch.object(scheduler, "_notification_context", return_value=None),
+        ):
+            setattr(mock_cls.return_value, runner_method, AsyncMock(return_value=False))
+            mock_cls.return_value.raise_for_failure_reason.side_effect = RunFailedError("reason")
+            await getattr(scheduler, start)(scheduler.config, "test-job", task)
+            await _drain_manager(scheduler._run_manager)
+        assert (records[0].status, records[0].error) == (RunStatus.FAILED, "reason")
 
     asyncio.run(run())
 
