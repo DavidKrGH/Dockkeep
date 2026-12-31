@@ -5,7 +5,7 @@
       {% for crumb in breadcrumbs %}
         {% if not loop.first %}<span class="text-slate-400">/</span>{% endif %}
         <button type="button"
-                hx-get="{{ crumb.browse_url | default(crumb.url) }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
+                hx-post="{{ crumb.browse_url | default(crumb.url) }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
                 hx-target="#repository-browser"
                 hx-swap="innerHTML"
                 hx-indicator="#repository-browser-loading"
@@ -50,6 +50,17 @@
 <div class="alert alert-danger m-4">
   {{ error.message | default(error) }}
 </div>
+<div class="form-actions justify-start m-4">
+  <button type="button"
+          hx-post="{{ breadcrumbs[-1].browse_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
+          hx-target="#repository-browser"
+          hx-swap="innerHTML"
+          hx-indicator="#repository-browser-loading"
+          class="btn btn-secondary btn-sm">
+    Try again
+  </button>
+  <span class="form-help">Uses the password field above.</span>
+</div>
 {% elif entries %}
 <div class="overflow-x-auto">
   <table class="data-table">
@@ -70,7 +81,7 @@
         <td class="font-mono text-xs text-slate-700 dark:text-slate-300">
           {% if entry.type == "dir" %}
           <button type="button"
-                  hx-get="{{ entry.browse_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
+                  hx-post="{{ entry.browse_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
                   hx-target="#repository-browser"
                   hx-swap="innerHTML"
                   hx-indicator="#repository-browser-loading"
@@ -125,7 +136,7 @@
   <div class="flex items-center gap-2">
     {% if previous_url %}
     <button type="button"
-            hx-get="{{ previous_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
+            hx-post="{{ previous_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
             hx-target="#repository-browser"
             hx-swap="innerHTML"
             hx-indicator="#repository-browser-loading"
@@ -135,7 +146,7 @@
     {% endif %}
     {% if next_url %}
     <button type="button"
-            hx-get="{{ next_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
+            hx-post="{{ next_url }}{% if is_restore_browser %}&browser_mode=restore{% endif %}"
             hx-target="#repository-browser"
             hx-swap="innerHTML"
             hx-indicator="#repository-browser-loading"

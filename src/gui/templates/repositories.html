@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import alert_config_error, help_link %}
+{% from "_macros.html" import alert_config_error, credential_field, help_link, location_users %}
 {% block title %}Repositories - Dockkeep{% endblock %}
 
 {% block content %}
@@ -7,7 +7,7 @@
   <div class="page-heading">
     <h1 class="page-title">Repositories</h1>
     <p class="page-subtitle">
-      Repository locations discovered from the AppData cache.
+      Every location of your repositories, with the snapshots it held when it was last read.
       {{ help_link("repositories", "Help: repositories and refresh") }}
     </p>
   </div>
@@ -29,6 +29,37 @@
 
 {{ alert_config_error(config_error, "/config", "Edit config") }}
 
+{% if unread_locations %}
+<div class="grid gap-4 mb-6">
+  {% for location in unread_locations %}
+  <section class="panel">
+    <div class="repository-summary">
+      <h2 class="repository-summary-title" title="{{ location.title }}">{{ location.title }}</h2>
+      <span class="badge badge-warning">Password needed</span>
+    </div>
+    <form method="post"
+          action="{{ location.read_url }}"
+          class="panel-body grid gap-3"
+          hx-post="{{ location.read_url }}"
+          hx-target="find .location-read-result"
+          hx-swap="innerHTML"
+          hx-disabled-elt="find button[type=submit]">
+      {{ location_users(location.users) }}
+      <p class="font-mono text-xs break-all">{{ location.repository }}</p>
+      {{ credential_field(location.credential_field) }}
+      <div class="location-read-result"></div>
+      <div class="form-actions justify-start">
+        <button type="submit" class="btn btn-primary btn-sm">
+          <span class="htmx-hide-on-request">Read location</span>
+          <span class="htmx-indicator">Reading...</span>
+        </button>
+      </div>
+    </form>
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
+
 {% if repositories %}
 <div class="grid gap-4">
   {% for repository in repositories %}
@@ -46,6 +77,7 @@
           <tr>
             <th>Used by</th>
             <th>Location</th>
+            <th>Last read</th>
             <th class="text-right">Actions</th>
           </tr>
         </thead>
@@ -53,23 +85,18 @@
           {% for location in repository.locations %}
           <tr>
             <td>
-              {% if location.config_refs %}
-              <div class="repository-config-list">
-                {% for ref in location.config_refs %}
-                <span class="badge badge-success">{{ ref.job }}: {{ ref.backup }}</span>
-                {% endfor %}
-              </div>
-              {% else %}
-              <span class="badge badge-neutral">{{ location.label }}</span>
-              {% endif %}
+              {{ location_users(location.users) }}
             </td>
             <td class="list-cell-mono break-all">
               <a href="{{ location.view_url }}" class="text-link">{{ location.display_repository }}</a>
             </td>
+            <td class="list-cell-time">
+              {% if location.last_read_at %}{{ location.last_read_at | format_datetime }}{% else %}–{% endif %}
+            </td>
             <td class="text-right">
               <div class="list-actions">
                 <a href="{{ location.view_url }}" class="btn btn-secondary btn-sm">Snapshots</a>
-                {% if not location.is_active %}
+                {% if not location.is_active and location.merge_targets %}
                 <button type="button"
                         class="btn btn-secondary btn-sm"
                         data-open-dialog="merge-location-dialog-{{ location.location_id }}">
@@ -101,14 +128,14 @@
 </div>
 {% for repository in repositories %}
   {% for location in repository.locations %}
-    {% if not location.is_active %}
+    {% if not location.is_active and location.merge_targets %}
 <dialog id="merge-location-dialog-{{ location.location_id }}" class="modal-dialog modal-dialog-wide">
   <form method="post" action="{{ location.merge_url }}"
         class="modal-card"
         hx-post="{{ location.merge_url }}"
-        hx-swap="none"
-        hx-disabled-elt="find button"
-        hx-on::after-request="window.location.reload()">
+        hx-target="find .merge-result"
+        hx-swap="innerHTML"
+        hx-disabled-elt="find button[type=submit]">
     <div class="modal-header">
       <h2 class="modal-title">Merge repository location</h2>
       <button type="button"
@@ -122,7 +149,8 @@
       <p class="merge-info">
         <span class="info-icon" aria-hidden="true">&#9432;</span>
         Moves all artifacts and statistics from this location to the selected target location.
-        This location will be removed afterwards. This cannot be undone.
+        This location will be removed afterwards. This cannot be undone. The target is then read
+        again, so that its list shows only the snapshots it really holds.
       </p>
       <div>
         <label class="form-label" for="merge-target-{{ location.location_id }}">Target location</label>
@@ -137,6 +165,7 @@
         </select>
       </div>
       <input type="hidden" name="repository_id" value="{{ location.repository_id }}">
+      <div class="merge-result"></div>
     </div>
     <div class="modal-actions">
       <button type="button"
@@ -144,17 +173,20 @@
               data-close-dialog="merge-location-dialog-{{ location.location_id }}">
         Cancel
       </button>
-      <button type="submit" class="btn btn-danger">Merge location</button>
+      <button type="submit" class="btn btn-danger">
+        <span class="htmx-hide-on-request">Merge location</span>
+        <span class="htmx-indicator">Merging...</span>
+      </button>
     </div>
   </form>
 </dialog>
     {% endif %}
   {% endfor %}
 {% endfor %}
-{% elif not config_error %}
+{% elif not config_error and not unread_locations %}
 <div class="empty-state">
   <p class="text-sm mb-2">No repository data has been cached yet.</p>
-  <p class="text-xs mb-4">Run a backup or refresh the cache after configuring a backup job.</p>
+  <p class="text-xs mb-4">Run a backup, or refresh to read the repositories and off-site copies in your configuration.</p>
   <div class="form-actions justify-center">
     <form method="post"
           action="/repositories/refresh"
@@ -171,4 +203,8 @@
   </div>
 </div>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', path='/js/credential-field.js') }}?v={{ asset_version }}" defer></script>
 {% endblock %}

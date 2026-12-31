@@ -2561,6 +2561,9 @@ class _RecordingStatsCollector:
     def is_known_repository(self, repository: str) -> bool:
         return False
 
+    async def collect_rclone_target_async(self, job: str, task: str) -> None:
+        pass
+
     async def collect_and_store_async(
         self, job: str, backup: str, context: BackupRunStatsContext
     ) -> None:

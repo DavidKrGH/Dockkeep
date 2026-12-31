@@ -1,35 +1,43 @@
 """Repository browser view models backed by ``restic ls --json`` only."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
 import time
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, cast
 from urllib.parse import urlencode
 
+from ..core.repository_locations import LocationRole, LocationUser, is_rclone_repository
 from ..core.subprocesses import stream_command
-from ..models.resolved_config import ResolvedAppConfig, ResolvedBackupConfig, ResolvedCredentials
+from ..models.resolved_config import ResolvedBackupConfig
 from ..utils.restic import resolve_env
 from ..utils.timeouts import env_timeout
 from .backup_stats import BackupStatsService, artifact_snapshot_view
 from .backup_stats_helpers import compute_duration
-from .config import ConfigService, get_job_or_raise
+from .config import ConfigService
 from .errors import ConfigServiceError, NotFoundServiceError, ServiceError
-from .output import limit_output
-from .repository_artifact_store import (
-    RepositoryArtifactStore,
-    repository_location_key_for_display,
+from .location_access import (
+    RESTIC_WRONG_PASSWORD,
+    CredentialFieldView,
+    CredentialInput,
+    LocationAccess,
+    LocationAccessService,
+    PasswordCandidate,
+    unread_location_token,
 )
+from .output import limit_output
+from .repository_artifact_store import RepositoryArtifactStore
 
 logger = logging.getLogger(__name__)
 
 BROWSE_TIMEOUT_ENV = "DK_BROWSE_TIMEOUT"
 DEFAULT_BROWSE_TIMEOUT = 30
+DEFAULT_OFFSITE_BROWSE_TIMEOUT = 120
 BROWSE_PAGE_SIZE = 100
 BROWSE_CACHE_TTL_SECONDS = 900
 BROWSE_INDEX_CACHE_MAX_BYTES_TOTAL = 200 * 1024 * 1024
@@ -37,7 +45,6 @@ _BROWSE_CACHE_ENTRY_OVERHEAD_BYTES = 512
 _STREAM_READ_SIZE = 65536
 _STREAM_SAMPLE_LIMIT = 65536
 
-_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SNAPSHOT_ID_RE = re.compile(r"^[A-Fa-f0-9]{8,64}$")
 _BrowseCacheKey = tuple[str, str, str]
 
@@ -47,7 +54,7 @@ class BrowseIndexGroup:
     """One complete user-triggered recursive browse index."""
 
     group_id: str
-    repository: str
+    scope: str
     snapshot_id: str
     root_path: str
     created_at: float
@@ -68,6 +75,7 @@ class ResticLsResult:
     ok: bool
     entries: list["BrowserEntryView"]
     error: ServiceErrorView | None = None
+    wrong_password: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,6 +85,7 @@ class ResticRecursiveLsResult:
     ok: bool
     directories: dict[str, list["BrowserEntryView"]]
     error: ServiceErrorView | None = None
+    wrong_password: bool = False
 
 
 class BreadcrumbView(TypedDict):
@@ -128,13 +137,30 @@ class SnapshotPageItemView(TypedDict, total=False):
     summary: object
 
 
+class LocationUserView(TypedDict):
+    role: str
+    role_label: str
+    job: str
+    name: str
+
+
+class UnreadLocationView(TypedDict):
+    title: str
+    repository: str
+    users: list[LocationUserView]
+    credential_field: CredentialFieldView
+    read_url: str
+
+
 class RepositoriesPageView(TypedDict):
     repositories: list[dict[str, object]]
+    unread_locations: list[UnreadLocationView]
     config_error: str | None
 
 
 class RepositoryOverviewView(TypedDict):
     repositories: list[dict[str, object]]
+    unread_locations: list[UnreadLocationView]
     error: str | None
 
 
@@ -143,8 +169,11 @@ class LocationSnapshotsPageView(TypedDict):
     repository: object
     label: str
     is_active: bool
-    config_refs: list[dict[str, str]]
-    refresh_url: str | None
+    users: list[LocationUserView]
+    refresh_url: str
+    reset_url: str
+    credential_field_data: CredentialFieldView
+    last_read_at: str | None
     snapshots: list[SnapshotPageItemView]
     cache_empty: bool
     growth_data: dict[str, object]
@@ -155,7 +184,7 @@ class LocationSnapshotView(TypedDict):
     repository: object
     label: str
     is_active: bool
-    needs_adhoc_credentials: bool
+    credential_field_data: CredentialFieldView
     snapshot_id: str
     snapshot: dict[str, object] | None
     browse_url: str
@@ -172,6 +201,8 @@ class RepositoryBrowserService:
         self._config_service = config_service
         self._backup_artifact_store = backup_artifact_store
         self._backup_stats_service = backup_stats_service
+        self._location_access = LocationAccessService(config_service, backup_artifact_store)
+        self._entered_credentials_salt = os.urandom(16)
         self._browse_cache: dict[_BrowseCacheKey, tuple[float, ResticLsResult]] = {}
         self._browse_index_groups: dict[str, BrowseIndexGroup] = {}
         self._browse_index_sequence = 0
@@ -183,8 +214,12 @@ class RepositoryBrowserService:
         try:
             view = self.repository_overview_view()
         except ConfigServiceError as exc:
-            return {"repositories": [], "config_error": exc.message}
-        return {"repositories": view["repositories"], "config_error": view.get("error")}
+            return {"repositories": [], "unread_locations": [], "config_error": exc.message}
+        return {
+            "repositories": view["repositories"],
+            "unread_locations": view["unread_locations"],
+            "config_error": view.get("error"),
+        }
 
     def _backup_growth_data(self, job: str, backup_name: str) -> dict[str, object]:
         if self._backup_stats_service is None:
@@ -206,45 +241,31 @@ class RepositoryBrowserService:
             repository_id, location_id=location_id
         )
         snapshots = [artifact_snapshot_view(artifact) for artifact in artifacts]
-        configs = sorted(self._configs_for_location(location_id))
-        primary_config = configs[0] if configs else None
+        access = self._location_access.for_location(location_id)
+        # Nur ein Backup erzeugt Groessenwerte. Eine Rclone-Aufgabe darf gleich heissen
+        # und bekaeme sonst das Diagramm des lokalen Repositorys.
+        primary_backup = next(
+            (user for user in access.users if user.role is LocationRole.BACKUP), None
+        )
         growth_data = (
-            self._backup_growth_data(primary_config[0], primary_config[1])
-            if primary_config is not None
+            self._backup_growth_data(primary_backup.job, primary_backup.name)
+            if primary_backup is not None
             else {"has_data": False, "labels": [], "data": [], "formatted": []}
         )
         return {
             "location_id": location_id,
             "repository": location["display_repository"],
-            "label": ", ".join(f"{job}.{backup}" for job, backup in configs) or "Inactive",
-            "is_active": bool(configs),
-            "config_refs": [{"job": job, "backup": backup} for job, backup in configs],
-            "refresh_url": f"/repositories/locations/{location_id}/refresh" if configs else None,
+            "label": _users_label(access.users),
+            "is_active": bool(access.users),
+            "users": _user_views(access.users),
+            "refresh_url": f"/repositories/locations/{location_id}/refresh",
+            "reset_url": f"/repositories/locations/{location_id}/credentials/reset",
+            "credential_field_data": access.credential_field(),
+            "last_read_at": self._location_access.last_read_at(access.key),
             "snapshots": _location_snapshot_items(location_id, snapshots),
             "cache_empty": False,
             "growth_data": growth_data,
         }
-
-    def _configs_for_location(self, location_id: str) -> list[tuple[str, str]]:
-        config = self._config_service.load_active_config()
-        return self._locations_by_config(config).get(location_id, [])
-
-    async def refresh_targets_for_location(self, location_id: str) -> list[tuple[str, str]]:
-        return await asyncio.to_thread(self._refresh_targets_for_location_sync, location_id)
-
-    def _refresh_targets_for_location_sync(self, location_id: str) -> list[tuple[str, str]]:
-        if self._backup_artifact_store is None:
-            raise NotFoundServiceError(f"Location not found: {location_id}")
-        if self._backup_artifact_store.find_location(location_id) is None:
-            raise NotFoundServiceError(f"Location not found: {location_id}")
-        targets = sorted(self._configs_for_location(location_id))
-        if not targets:
-            raise ServiceError(
-                "repository_location_inactive",
-                "Repository location has no active config to refresh",
-                409,
-            )
-        return targets
 
     async def get_location_snapshot_view(
         self, location_id: str, snapshot_id: str
@@ -267,79 +288,42 @@ class RepositoryBrowserService:
             str(location["repository_id"]), location_id=location_id
         )
         snapshot = _find_snapshot_metadata(raw_snapshots, snapshot_id)
-        configs = self._configs_for_location(location_id)
+        access = self._location_access.for_location(location_id)
         return {
             "location_id": location_id,
             "repository": location["display_repository"],
-            "label": ", ".join(f"{job}.{backup}" for job, backup in configs) or "Inactive",
-            "is_active": bool(configs),
-            "needs_adhoc_credentials": self.resolve_backup_config_for_location(location_id) is None,
+            "label": _users_label(access.users),
+            "is_active": bool(access.users),
+            "credential_field_data": access.credential_field(),
             "snapshot_id": snapshot_id,
             "snapshot": snapshot,
             "browse_url": _location_browse_url(location_id, snapshot_id, "/"),
         }
 
     async def browse_location_snapshot_view(
-        self, *, location_id: str, snapshot_id: str, path: str = "/", page: int = 1
+        self,
+        *,
+        location_id: str,
+        snapshot_id: str,
+        path: str = "/",
+        page: int = 1,
+        entered: CredentialInput | None = None,
     ) -> LocationBrowseView:
         snapshot_id = _validate_snapshot_id(snapshot_id)
         normalized_path = _validate_snapshot_path(path)
         page = _validate_page(page)
-
-        resolved = await asyncio.to_thread(self.resolve_backup_config_for_location, location_id)
-        base_view = {
-            "location_id": location_id,
-            "snapshot_id": snapshot_id,
-            "path": normalized_path,
-            "page": page,
-            "page_size": BROWSE_PAGE_SIZE,
-            "parent_path": _parent_path(normalized_path),
-            "breadcrumbs": _location_breadcrumbs(location_id, snapshot_id, normalized_path),
-            "prefetch_url": _location_prefetch_url(location_id, snapshot_id, normalized_path, page),
-            "indexed_paths": self._browse_index_cache_path_count(),
-            "indexed_bytes": self._browse_index_cache_size(),
-            "indexed_bytes_limit": BROWSE_INDEX_CACHE_MAX_BYTES_TOTAL,
-        }
-        if resolved is None:
-            return cast(
-                LocationBrowseView,
-                {
-                    **base_view,
-                    "ok": False,
-                    "entries": [],
-                    "directories": [],
-                    "files": [],
-                    "total_entries": 0,
-                    "total_pages": 0,
-                    "previous_url": None,
-                    "next_url": None,
-                    "error": _error(
-                        "no_credentials",
-                        "No configured backup currently provides credentials for this location",
-                    ),
-                },
+        base_view = self._browse_base_view(location_id, snapshot_id, normalized_path, page)
+        try:
+            access = await self._browse_access(location_id, entered)
+            candidate, result = await access.open(
+                lambda item: self._cached_restic_ls(access, item, snapshot_id, normalized_path),
+                lambda value: value.wrong_password,
             )
-
-        job_name, backup_name, backup_config = resolved
-        result = await self._cached_restic_ls(
-            backup_config, snapshot_id, normalized_path, job_name, backup_name
-        )
+        except ServiceError as exc:
+            return _failed_browse_view(base_view, _error(exc.code, exc.message))
         if not result.ok:
-            return cast(
-                LocationBrowseView,
-                {
-                    **base_view,
-                    "ok": False,
-                    "entries": [],
-                    "directories": [],
-                    "files": [],
-                    "total_entries": 0,
-                    "total_pages": 0,
-                    "previous_url": None,
-                    "next_url": None,
-                    "error": result.error,
-                },
-            )
+            return _failed_browse_view(base_view, result.error)
+        await asyncio.to_thread(self._location_access.remember_accepted, access, candidate)
 
         all_entries = result.entries
         total_entries = len(all_entries)
@@ -388,78 +372,104 @@ class RepositoryBrowserService:
         )
 
     async def prefetch_location_snapshot_view(
-        self, *, location_id: str, snapshot_id: str, path: str = "/", page: int = 1
+        self,
+        *,
+        location_id: str,
+        snapshot_id: str,
+        path: str = "/",
+        page: int = 1,
+        entered: CredentialInput | None = None,
     ) -> LocationBrowseView:
         """Recursively prefetch one snapshot subtree into the process-local browse cache."""
         snapshot_id = _validate_snapshot_id(snapshot_id)
         normalized_path = _validate_snapshot_path(path)
         page = _validate_page(page)
-        resolved = await asyncio.to_thread(self.resolve_backup_config_for_location, location_id)
-        base_view = {
-            "location_id": location_id,
-            "snapshot_id": snapshot_id,
-            "path": normalized_path,
-            "page": page,
-            "page_size": BROWSE_PAGE_SIZE,
-            "parent_path": _parent_path(normalized_path),
-            "breadcrumbs": _location_breadcrumbs(location_id, snapshot_id, normalized_path),
-            "prefetch_url": _location_prefetch_url(location_id, snapshot_id, normalized_path, page),
-            "indexed_paths": self._browse_index_cache_path_count(),
-            "indexed_bytes": self._browse_index_cache_size(),
-            "indexed_bytes_limit": BROWSE_INDEX_CACHE_MAX_BYTES_TOTAL,
-        }
-
-        if resolved is None:
-            return await self.browse_location_snapshot_view(
-                location_id=location_id,
-                snapshot_id=snapshot_id,
-                path=normalized_path,
-                page=page,
+        base_view = self._browse_base_view(location_id, snapshot_id, normalized_path, page)
+        try:
+            access = await self._browse_access(location_id, entered)
+            candidate, result = await access.open(
+                lambda item: _run_restic_ls_recursive(
+                    access.backup_config(item),
+                    snapshot_id,
+                    normalized_path,
+                    no_lock=access.no_lock,
+                ),
+                lambda value: value.wrong_password,
             )
-
-        job_name, backup_name, backup_config = resolved
-        result = await _run_restic_ls_recursive(
-            backup_config, snapshot_id, normalized_path, job_name, backup_name
-        )
+        except ServiceError as exc:
+            return _failed_browse_view(base_view, _error(exc.code, exc.message))
         if not result.ok:
-            return cast(
-                LocationBrowseView,
-                {
-                    **base_view,
-                    "ok": False,
-                    "entries": [],
-                    "directories": [],
-                    "files": [],
-                    "total_entries": 0,
-                    "total_pages": 0,
-                    "previous_url": None,
-                    "next_url": None,
-                    "error": result.error,
-                },
-            )
-        self._remember_recursive_browse_result(backup_config, snapshot_id, normalized_path, result)
+            return _failed_browse_view(base_view, result.error)
+        self._remember_recursive_browse_result(
+            self._browse_scope(access, candidate), snapshot_id, normalized_path, result
+        )
         return await self.browse_location_snapshot_view(
             location_id=location_id,
             snapshot_id=snapshot_id,
             path=normalized_path,
             page=page,
+            entered=entered,
         )
+
+    async def _browse_access(
+        self, location_id: str, entered: CredentialInput | None
+    ) -> LocationAccess:
+        return await asyncio.to_thread(self._location_access.for_location, location_id, entered)
+
+    def location_access(self, location_id: str, entered: CredentialInput | None) -> LocationAccess:
+        """Resolve how to open a location, for example for a restore."""
+        return self._location_access.for_location(location_id, entered)
+
+    def reset_location_reference(self, location_id: str) -> None:
+        """Forget the password reference set for a location."""
+        self._location_access.reset_reference(location_id)
+
+    def _browse_base_view(
+        self, location_id: str, snapshot_id: str, path: str, page: int
+    ) -> dict[str, object]:
+        return {
+            "location_id": location_id,
+            "snapshot_id": snapshot_id,
+            "path": path,
+            "page": page,
+            "page_size": BROWSE_PAGE_SIZE,
+            "parent_path": _parent_path(path),
+            "breadcrumbs": _location_breadcrumbs(location_id, snapshot_id, path),
+            "prefetch_url": _location_prefetch_url(location_id, snapshot_id, path, page),
+            "indexed_paths": self._browse_index_cache_path_count(),
+            "indexed_bytes": self._browse_index_cache_size(),
+            "indexed_bytes_limit": BROWSE_INDEX_CACHE_MAX_BYTES_TOTAL,
+        }
+
+    def _browse_scope(self, access: LocationAccess, candidate: PasswordCandidate) -> str:
+        """Name the cache area of a listing.
+
+        An entered password gets its own area. Otherwise a wrong one would show
+        listings that another password had opened before.
+        """
+        if not access.is_entered:
+            return access.repository
+        credentials = candidate.credentials
+        digest = hashlib.blake2b(
+            json.dumps([credentials.password, credentials.password_file]).encode("utf-8"),
+            key=self._entered_credentials_salt,
+        ).hexdigest()
+        return f"{access.repository}#{digest}"
 
     async def _cached_restic_ls(
         self,
-        backup_config: ResolvedBackupConfig,
+        access: LocationAccess,
+        candidate: PasswordCandidate,
         snapshot_id: str,
         normalized_path: str,
-        job_name: str,
-        backup_name: str,
     ) -> ResticLsResult:
-        cache_key = _browse_cache_key(backup_config, snapshot_id, normalized_path)
+        cache_key = (self._browse_scope(access, candidate), snapshot_id, normalized_path)
         cached = self._get_browse_cache(cache_key)
         if cached is not None:
             return cached
 
         result = await _run_restic_ls(
-            backup_config, snapshot_id, normalized_path, job_name, backup_name
+            access.backup_config(candidate), snapshot_id, normalized_path, no_lock=access.no_lock
         )
         if result.ok:
             self._remember_browse_result(cache_key, result)
@@ -485,17 +495,17 @@ class RepositoryBrowserService:
 
     def _remember_recursive_browse_result(
         self,
-        backup_config: ResolvedBackupConfig,
+        scope: str,
         snapshot_id: str,
         root_path: str,
         result: ResticRecursiveLsResult,
     ) -> None:
-        self._remove_replaced_index_groups(backup_config.repository, snapshot_id)
+        self._remove_replaced_index_groups(scope, snapshot_id)
         cache_keys: set[_BrowseCacheKey] = set()
         estimated_bytes = 0
         now = time.monotonic()
         for directory, entries in result.directories.items():
-            cache_key = _browse_cache_key(backup_config, snapshot_id, directory)
+            cache_key = (scope, snapshot_id, directory)
             cached_result = ResticLsResult(True, entries)
             self._browse_cache[cache_key] = (now, _copy_restic_ls_result(cached_result))
             cache_keys.add(cache_key)
@@ -504,7 +514,7 @@ class RepositoryBrowserService:
         group_id = self._next_index_group_id()
         self._browse_index_groups[group_id] = BrowseIndexGroup(
             group_id=group_id,
-            repository=backup_config.repository,
+            scope=scope,
             snapshot_id=snapshot_id,
             root_path=root_path,
             created_at=now,
@@ -538,11 +548,11 @@ class RepositoryBrowserService:
             oldest = min(candidates, key=lambda group: group.created_at)
             self._remove_index_group(oldest.group_id)
 
-    def _remove_replaced_index_groups(self, repository: str, snapshot_id: str) -> None:
+    def _remove_replaced_index_groups(self, scope: str, snapshot_id: str) -> None:
         replaced = [
             group.group_id
             for group in self._browse_index_groups.values()
-            if group.repository == repository and group.snapshot_id == snapshot_id
+            if group.scope == scope and group.snapshot_id == snapshot_id
         ]
         for group_id in replaced:
             self._remove_index_group(group_id)
@@ -589,24 +599,36 @@ class RepositoryBrowserService:
             self._browse_cache.pop(cache_key, None)
 
     def repository_overview_view(self) -> RepositoryOverviewView:
-        config = self._config_service.load_active_config()
         if self._backup_artifact_store is None:
-            return {"repositories": [], "error": None}
+            return {"repositories": [], "unread_locations": [], "error": None}
 
-        repositories = self._backup_artifact_store.list_repositories()
-        locations_by_config = self._locations_by_config(config)
-
+        users_by_key = self._location_access.users_by_key()
         repository_views = [
-            self._repository_view(repository, locations_by_config) for repository in repositories
+            self._repository_view(repository, users_by_key)
+            for repository in self._backup_artifact_store.list_repositories()
         ]
         repository_views.sort(key=lambda repository: cast(str, repository["title"]))
 
-        return {"repositories": repository_views, "error": None}
+        unread_locations: list[UnreadLocationView] = [
+            {
+                "title": Path(access.repository).name or access.repository,
+                "repository": access.repository,
+                "users": _user_views(access.users),
+                "credential_field": access.credential_field(),
+                "read_url": f"/repositories/unread/{unread_location_token(access.key)}/refresh",
+            }
+            for access in self._location_access.unread_locations()
+        ]
+        return {
+            "repositories": repository_views,
+            "unread_locations": unread_locations,
+            "error": None,
+        }
 
     def _repository_view(
         self,
         repository: dict[str, object],
-        locations_by_config: dict[str, list[tuple[str, str]]],
+        users_by_key: dict[str, tuple[LocationUser, ...]],
     ) -> dict[str, object]:
         locations = cast(list[dict[str, object]], repository.get("locations", []))
         title = " / ".join(
@@ -623,14 +645,12 @@ class RepositoryBrowserService:
             for location in locations
         ]
         for location in enriched:
-            configs = locations_by_config.get(str(location["location_id"]), [])
-            location["label"] = (
-                ", ".join(f"{job}.{backup}" for job, backup in configs) or "Inactive"
-            )
-            location["config_refs"] = [
-                {"job": job, "backup": backup} for job, backup in sorted(configs)
-            ]
-            location["is_active"] = bool(configs)
+            key = str(location["repository_location_key"])
+            users = users_by_key.get(key, ())
+            location["label"] = _users_label(users)
+            location["users"] = _user_views(users)
+            location["is_active"] = bool(users)
+            location["last_read_at"] = self._location_access.last_read_at(key)
             location["merge_targets"] = [
                 {
                     "location_id": target["location_id"],
@@ -646,170 +666,19 @@ class RepositoryBrowserService:
             "locations": enriched,
         }
 
-    def _locations_by_config(self, config: ResolvedAppConfig) -> dict[str, list[tuple[str, str]]]:
-        locations_by_config: dict[str, list[tuple[str, str]]] = {}
-        for job_name, backup_name, resolution in self._resolved_backup_configs(config):
-            location_id = str(resolution["location_id"])
-            locations_by_config.setdefault(location_id, []).append((job_name, backup_name))
-        return locations_by_config
-
-    def _configs_by_repository(self, config: ResolvedAppConfig) -> dict[str, list[tuple[str, str]]]:
-        configs_by_repository: dict[str, list[tuple[str, str]]] = {}
-        for job_name, backup_name, resolution in self._resolved_backup_configs(config):
-            repository_id = str(resolution["repository_id"])
-            configs_by_repository.setdefault(repository_id, []).append((job_name, backup_name))
-        return configs_by_repository
-
-    def _resolved_backup_configs(
-        self, config: ResolvedAppConfig
-    ) -> Iterator[tuple[str, str, dict[str, object]]]:
-        """Yield ``(job_name, backup_name, location_resolution)`` for every known config."""
-        if self._backup_artifact_store is None:
-            return
-        for job_name, job in config.jobs.items():
-            for backup_name, backup in job.backup.items():
-                location_key = repository_location_key_for_display(backup.repository)
-                resolution = self._backup_artifact_store.resolve_location(location_key)
-                if resolution is None:
-                    continue
-                yield job_name, backup_name, resolution
-
-    def resolve_backup_config_for_location(
-        self, location_id: str
-    ) -> tuple[str, str, ResolvedBackupConfig] | None:
-        """Resolve credentials for one location.
-
-        Uses the location's own active config if any, otherwise borrows
-        credentials from a donor config that currently points anywhere
-        within the same physical repository identity.
-
-        Returns:
-            ``(job_name, backup_name, config)`` or ``None`` if no config
-            exists anywhere for this repository.
-        """
-        if self._backup_artifact_store is None:
-            return None
-        location = self._backup_artifact_store.find_location(location_id)
-        if location is None:
-            return None
-
-        config = self._config_service.load_active_config()
-
-        active_configs = self._locations_by_config(config).get(location_id, [])
-        if active_configs:
-            job_name, backup_name = sorted(active_configs)[0]
-            _backup_name, backup_config = self._backup(job_name, backup_name)
-            return job_name, backup_name, backup_config
-
-        repository_id = str(location["repository_id"])
-        donor_configs = self._configs_by_repository(config).get(repository_id, [])
-        if not donor_configs:
-            return None
-        donor_job, donor_backup = sorted(donor_configs)[0]
-        _donor_backup_name, donor_config = self._backup(donor_job, donor_backup)
-        copied_config = donor_config.model_copy(
-            update={"repository": str(location["display_repository"])}
-        )
-        return donor_job, donor_backup, copied_config
-
-    def build_adhoc_backup_config(
-        self,
-        location_id: str,
-        *,
-        password: str | None,
-        password_env: str | None,
-        password_file: str | None,
-    ) -> ResolvedBackupConfig:
-        """Build a transient, never-persisted config from user-supplied credentials.
-
-        Used as a last resort when no active config and no donor config exist
-        anywhere for a location's repository identity. Exactly one of
-        ``password``/``password_env``/``password_file`` must be given (already
-        normalized: blank/whitespace-only values must be ``None`` by the
-        caller). The result is built fresh on every call and is never written
-        to the store or config.
-        """
-        if self._backup_artifact_store is None:
-            raise NotFoundServiceError(f"Location not found: {location_id}")
-        location = self._backup_artifact_store.find_location(location_id)
-        if location is None:
-            raise NotFoundServiceError(f"Location not found: {location_id}")
-
-        given = [value for value in (password, password_env, password_file) if value is not None]
-        if not given:
-            raise ServiceError(
-                "invalid_parameter",
-                "One of password, password_env, or password_file is required",
-                400,
-            )
-        if len(given) > 1:
-            raise ServiceError(
-                "invalid_parameter",
-                "password, password_env, and password_file are mutually exclusive",
-                400,
-            )
-
-        resolved_password: str | None = None
-        if password is not None:
-            resolved_password = password
-        elif password_env is not None:
-            resolved_password = os.environ.get(password_env)
-            if resolved_password is None or resolved_password == "":
-                raise ServiceError(
-                    "invalid_parameter",
-                    f"Environment variable {password_env} is not set or is empty",
-                    400,
-                )
-        elif password_file is not None:
-            file_path = Path(password_file)
-            if not file_path.is_absolute():
-                raise ServiceError(
-                    "invalid_parameter",
-                    f"password_file {password_file!r} must be an absolute path",
-                    400,
-                )
-            if not file_path.is_file():
-                raise ServiceError(
-                    "invalid_parameter",
-                    f"password_file {password_file!r} does not exist or is not a file",
-                    400,
-                )
-
-        return ResolvedBackupConfig(
-            repository=str(location["display_repository"]),
-            credentials=ResolvedCredentials(
-                password=resolved_password,
-                password_env=password_env,
-                password_file=password_file,
-            ),
-        )
-
-    def _backup(self, job_name: str, backup_name: str | None) -> tuple[str, ResolvedBackupConfig]:
-        _validate_name(job_name, "job")
-        if backup_name is not None:
-            _validate_name(backup_name, "backup")
-        config = self._config_service.load_active_config()
-        job = get_job_or_raise(config, job_name)
-        if backup_name is None:
-            backup_name = next(iter(job.backup), None)
-        if backup_name is None:
-            raise NotFoundServiceError(f"No backup configured for job: {job_name}")
-        backup = job.backup.get(backup_name)
-        if backup is None:
-            raise NotFoundServiceError(f"Backup not found: {job_name}.{backup_name}")
-        return backup_name, backup
-
 
 async def _run_restic_ls(
     backup: ResolvedBackupConfig,
     snapshot_id: str,
     snapshot_path: str,
-    job_name: str,
-    backup_name: str,
+    *,
+    no_lock: bool = False,
 ) -> ResticLsResult:
     cmd = ["restic", "--repo", backup.repository, "ls", "--json", snapshot_id, snapshot_path]
+    if no_lock:
+        cmd.insert(3, "--no-lock")
     parser = _ResticLsStreamParser(snapshot_path)
-    timeout = env_timeout(BROWSE_TIMEOUT_ENV, DEFAULT_BROWSE_TIMEOUT, logger)
+    timeout = _browse_timeout(backup.repository)
     try:
         result = await stream_command(
             cmd,
@@ -848,6 +717,7 @@ async def _run_restic_ls(
                 f"restic ls exited with {result.returncode}: {output or 'no output'}",
                 truncated,
             ),
+            wrong_password=result.returncode == RESTIC_WRONG_PASSWORD,
         )
 
     return parser.finish()
@@ -857,8 +727,8 @@ async def _run_restic_ls_recursive(
     backup: ResolvedBackupConfig,
     snapshot_id: str,
     snapshot_path: str,
-    job_name: str,
-    backup_name: str,
+    *,
+    no_lock: bool = False,
 ) -> ResticRecursiveLsResult:
     cmd = [
         "restic",
@@ -870,8 +740,10 @@ async def _run_restic_ls_recursive(
         snapshot_id,
         snapshot_path,
     ]
+    if no_lock:
+        cmd.insert(3, "--no-lock")
     parser = _ResticRecursiveLsStreamParser(snapshot_path)
-    timeout = env_timeout(BROWSE_TIMEOUT_ENV, DEFAULT_BROWSE_TIMEOUT, logger)
+    timeout = _browse_timeout(backup.repository)
     try:
         result = await stream_command(
             cmd,
@@ -910,6 +782,7 @@ async def _run_restic_ls_recursive(
                 f"restic recursive ls exited with {result.returncode}: {output or 'no output'}",
                 truncated,
             ),
+            wrong_password=result.returncode == RESTIC_WRONG_PASSWORD,
         )
 
     return parser.finish()
@@ -1183,16 +1056,66 @@ class _ResticRecursiveLsStreamParser:
             sample.extend(chunk[:remaining])
 
 
-def _validate_name(value: str, kind: str) -> str:
-    if not _NAME_RE.fullmatch(value):
-        raise ServiceError("invalid_parameter", f"Invalid {kind} name: {value!r}")
-    return value
+def _browse_timeout(repository: str) -> int:
+    default = (
+        DEFAULT_OFFSITE_BROWSE_TIMEOUT
+        if is_rclone_repository(repository)
+        else DEFAULT_BROWSE_TIMEOUT
+    )
+    return env_timeout(BROWSE_TIMEOUT_ENV, default, logger)
 
 
-def _browse_cache_key(
-    backup_config: ResolvedBackupConfig, snapshot_id: str, normalized_path: str
-) -> _BrowseCacheKey:
-    return (backup_config.repository, snapshot_id, normalized_path)
+_ROLE_LABELS = {
+    LocationRole.BACKUP: "Backup",
+    LocationRole.RCLONE_SOURCE: "Rclone source",
+    LocationRole.RCLONE_TARGET: "Rclone target",
+}
+
+
+def _user_views(users: tuple[LocationUser, ...]) -> list[LocationUserView]:
+    return [
+        {
+            "role": user.role.value,
+            "role_label": _ROLE_LABELS[user.role],
+            "job": user.job,
+            "name": user.name,
+        }
+        for user in users
+    ]
+
+
+def _users_label(users: tuple[LocationUser, ...]) -> str:
+    """Name a location by the tasks filling it, else by those reading it."""
+    if not users:
+        return "Inactive"
+    filling = [user for user in users if user.role is not LocationRole.RCLONE_SOURCE]
+    return ", ".join(
+        dict.fromkeys(
+            f"{user.job}.{user.name}"
+            + ("" if user.role is LocationRole.BACKUP else f" ({_ROLE_LABELS[user.role]})")
+            for user in filling or users
+        )
+    )
+
+
+def _failed_browse_view(
+    base_view: dict[str, object], error: ServiceErrorView | None
+) -> LocationBrowseView:
+    return cast(
+        LocationBrowseView,
+        {
+            **base_view,
+            "ok": False,
+            "entries": [],
+            "directories": [],
+            "files": [],
+            "total_entries": 0,
+            "total_pages": 0,
+            "previous_url": None,
+            "next_url": None,
+            "error": error,
+        },
+    )
 
 
 def _copy_restic_ls_result(result: ResticLsResult) -> ResticLsResult:

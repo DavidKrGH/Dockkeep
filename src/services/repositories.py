@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
+from ..core.repository_locations import configured_locations
 from ..core.subprocesses import run_command
 from ..models.resolved_config import ResolvedBackupConfig
 from ..utils.restic import resolve_env
@@ -15,7 +16,7 @@ from .async_bridge import run_sync
 from .config import ConfigService, get_job_or_raise
 from .errors import NotFoundServiceError, ServiceError
 from .output import limit_output
-from .repository_artifact_store import RepositoryArtifactStore, repository_location_key_for_display
+from .repository_artifact_store import RepositoryArtifactStore
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class ResticJsonResult:
     ok: bool
     data: Any
     error: str | None = None
+    returncode: int | None = None
 
 
 class RepositoryService:
@@ -51,9 +53,18 @@ class RepositoryService:
         latest: int | None = None,
         timeout: int | None = None,
         timeout_env_hint: str | None = None,
+        backup_config: ResolvedBackupConfig | None = None,
+        no_lock: bool = False,
     ) -> dict[str, object]:
-        backup_name, backup = self._backup(job_name, backup_name)
-        cmd = ["restic", "--repo", backup.repository, "snapshots"]
+        """List the snapshots of a repository.
+
+        ``backup_config`` replaces the configured backup, for locations that no
+        backup writes to. The names then only label the result.
+        """
+        backup = backup_config
+        if backup is None:
+            backup_name, backup = self._backup(job_name, backup_name)
+        cmd = [*_restic(backup.repository, no_lock), "snapshots"]
         if latest is not None:
             cmd.extend(["--latest", str(latest)])
         cmd.append("--json")
@@ -107,9 +118,18 @@ class RepositoryService:
         mode: str | None = None,
         timeout: int | None = None,
         timeout_env_hint: str | None = None,
+        backup_config: ResolvedBackupConfig | None = None,
+        no_lock: bool = False,
     ) -> dict[str, object]:
-        backup_name, backup = self._backup(job_name, backup_name)
-        cmd = ["restic", "--repo", backup.repository, "stats", "--json"]
+        """Read the statistics of a repository.
+
+        ``backup_config`` replaces the configured backup, for locations that no
+        backup writes to. The names then only label the result.
+        """
+        backup = backup_config
+        if backup is None:
+            backup_name, backup = self._backup(job_name, backup_name)
+        cmd = [*_restic(backup.repository, no_lock), "stats", "--json"]
         if mode:
             cmd.extend(["--mode", mode])
         result = await _run_restic_json(
@@ -174,18 +194,28 @@ class RepositoryService:
         timeout_env_hint: str | None = None,
     ) -> str | None:
         _, backup = self._backup(job_name, backup_name)
-        result = await _run_restic_json(
-            ["restic", "--repo", backup.repository, "cat", "config", "--json"],
+        result = await self.read_repository_config_async(
             backup,
-            _stats_timeout(timeout),
+            timeout=_stats_timeout(timeout),
             timeout_env_hint=timeout_env_hint or (STATS_TIMEOUT_ENV if timeout is None else None),
         )
-        if not result.ok or not isinstance(result.data, dict):
-            return None
-        repository_id = result.data.get("id")
-        if not isinstance(repository_id, str) or not repository_id:
-            return None
-        return repository_id
+        return repository_id_from_config(result)
+
+    async def read_repository_config_async(
+        self,
+        backup: ResolvedBackupConfig,
+        *,
+        timeout: int,
+        timeout_env_hint: str | None = None,
+        no_lock: bool = False,
+    ) -> ResticJsonResult:
+        """Read the Restic ``config`` of a repository, which holds its ID."""
+        return await _run_restic_json(
+            [*_restic(backup.repository, no_lock), "cat", "config", "--json"],
+            backup,
+            timeout,
+            timeout_env_hint=timeout_env_hint,
+        )
 
     def backend_repository_id(
         self,
@@ -249,23 +279,27 @@ class RepositoryService:
             )
         if source_location_id == target_location_id:
             raise ServiceError("invalid_parameter", "Merge target must differ from source", 400)
+        source = self._backup_artifact_store.find_location(source_location_id)
+        if source is None:
+            raise NotFoundServiceError("Repository location not found")
+        if source["repository_location_key"] in self.configured_repository_location_keys():
+            raise ServiceError(
+                "repository_location_active",
+                "This location is still used by a job. Only unused locations can be merged.",
+                409,
+            )
         if not self._backup_artifact_store.merge_location(
             repository_id, source_location_id, target_location_id
         ):
             raise NotFoundServiceError("Repository location not found")
 
     def configured_repository_location_keys(self) -> frozenset[str]:
-        """Return canonical location keys for every job.backup in the active config.
+        """Return the location keys used by any backup or Rclone task in the active config.
 
         Used to protect repository locations that are still referenced by the
         config from count-based retention, regardless of how old they are.
         """
-        config = self._config_service.load_active_config()
-        return frozenset(
-            repository_location_key_for_display(backup.repository)
-            for job in config.jobs.values()
-            for backup in job.backup.values()
-        )
+        return frozenset(configured_locations(self._config_service.load_active_config()))
 
     def _backup(self, job_name: str, backup_name: str | None) -> tuple[str, ResolvedBackupConfig]:
         _validate_name(job_name, "job")
@@ -287,6 +321,18 @@ def _validate_name(value: str, kind: str) -> str:
     if not _NAME_RE.fullmatch(value):
         raise ServiceError("invalid_parameter", f"Invalid {kind} name: {value!r}", 400)
     return value
+
+
+def repository_id_from_config(result: ResticJsonResult) -> str | None:
+    """Extract the repository ID from ``restic cat config``."""
+    if not result.ok or not isinstance(result.data, dict):
+        return None
+    repository_id = result.data.get("id")
+    return repository_id if isinstance(repository_id, str) and repository_id else None
+
+
+def _restic(repository: str, no_lock: bool) -> list[str]:
+    return ["restic", "--repo", repository, *(["--no-lock"] if no_lock else [])]
 
 
 def _stats_timeout(timeout: int | None) -> int:
@@ -322,6 +368,7 @@ async def _run_restic_json(
             False,
             None,
             f"restic exited with {result.returncode}: {output or 'no output'}",
+            result.returncode,
         )
     try:
         return ResticJsonResult(True, cast(Any, json.loads(result.stdout)))

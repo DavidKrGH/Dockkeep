@@ -154,6 +154,7 @@ class CronScheduler:
             Callable[[str, str, BackupRunStatsContext], Awaitable[object]] | None
         ) = None,
         is_known_repository: Callable[[str], bool] | None = None,
+        on_rclone_success: Callable[[str, str], Awaitable[object]] | None = None,
     ) -> None:
         """Initialisiert den CronScheduler.
 
@@ -174,6 +175,9 @@ class CronScheduler:
                 headless CLI mode.
             is_known_repository: Optional lookup telling whether a repository was seen
                 at a location before. None in headless CLI mode, which has no AppData.
+            on_rclone_success: Optional callback invoked after each successful Rclone task.
+                Used by the GUI scheduler to read the snapshot list at the target.
+                Remains None in headless CLI mode.
         """
         self.config = config
         self._config_lock = threading.RLock()
@@ -209,6 +213,7 @@ class CronScheduler:
         self._reload_error: SchedulerStatusError | None = None
         self._on_backup_success = on_backup_success if owner == "gui" else None
         self._is_known_repository = is_known_repository
+        self._on_rclone_success = on_rclone_success if owner == "gui" else None
         self._last_log_cleanup_day: date | None = None
         self.logger = setup_system_logger(config.global_.log_level, self.log_base_dir)
 
@@ -715,6 +720,7 @@ class CronScheduler:
                 log_base_dir=self.log_base_dir,
                 on_backup_success=self._on_backup_success,
                 is_known_repository=self._is_known_repository,
+                on_rclone_success=self._on_rclone_success,
                 on_operational_complete=mark_not_cancellable,
                 run_history_service=self._run_history_service,
                 run_id=run_id if self._run_history_service is not None else None,
@@ -792,6 +798,7 @@ class CronScheduler:
                 log_base_dir=self.log_base_dir,
                 on_backup_success=self._on_backup_success,
                 is_known_repository=self._is_known_repository,
+                on_rclone_success=self._on_rclone_success,
                 on_operational_complete=mark_not_cancellable,
                 run_history_service=self._run_history_service,
                 run_id=run_id if self._run_history_service is not None else None,
@@ -861,6 +868,7 @@ class CronScheduler:
                 log_base_dir=self.log_base_dir,
                 on_backup_success=self._on_backup_success,
                 is_known_repository=self._is_known_repository,
+                on_rclone_success=self._on_rclone_success,
                 on_operational_complete=mark_not_cancellable,
                 run_history_service=self._run_history_service,
                 run_id=run_id if self._run_history_service is not None else None,

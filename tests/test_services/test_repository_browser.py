@@ -118,7 +118,7 @@ def test_repository_browser_overview_returns_empty_without_store(tmp_path: Path)
 
     overview = service.repository_overview_view()
 
-    assert overview == {"repositories": [], "error": None}
+    assert overview == {"repositories": [], "unread_locations": [], "error": None}
 
 
 def test_repository_browser_location_browse_lists_direct_children(tmp_path: Path) -> None:
@@ -589,8 +589,6 @@ def test_repository_browser_recursive_ls_failure_discards_partial_index(
                 backup,
                 "abcdef1234567890",
                 "/",
-                "demo",
-                "local",
             )
         )
 
@@ -605,7 +603,7 @@ def test_repository_browser_index_cache_evicts_whole_old_groups(
 ) -> None:
     monkeypatch.setattr("src.services.repository_browser.BROWSE_INDEX_CACHE_MAX_BYTES_TOTAL", 1)
     service = _service(tmp_path)
-    backup = ResolvedBackupConfig(repository="/repo/secret-value")
+    scope = "/repo/secret-value"
     first = ResticRecursiveLsResult(
         True,
         {
@@ -642,8 +640,8 @@ def test_repository_browser_index_cache_evicts_whole_old_groups(
         },
     )
 
-    service._remember_recursive_browse_result(backup, "abcdef1234567890", "/first", first)
-    service._remember_recursive_browse_result(backup, "fedcba9876543210", "/second", second)
+    service._remember_recursive_browse_result(scope, "abcdef1234567890", "/first", first)
+    service._remember_recursive_browse_result(scope, "fedcba9876543210", "/second", second)
 
     assert service._browse_index_cache_path_count() == 1
     assert ("/repo/secret-value", "abcdef1234567890", "/first") not in service._browse_cache
@@ -655,7 +653,7 @@ def test_repository_browser_reindex_same_snapshot_replaces_previous_group(
     tmp_path: Path,
 ) -> None:
     service = _service(tmp_path)
-    backup = ResolvedBackupConfig(repository="/repo/secret-value")
+    scope = "/repo/secret-value"
     root_index = ResticRecursiveLsResult(
         True,
         {
@@ -692,12 +690,12 @@ def test_repository_browser_reindex_same_snapshot_replaces_previous_group(
         },
     )
 
-    service._remember_recursive_browse_result(backup, "abcdef1234567890", "/", root_index)
+    service._remember_recursive_browse_result(scope, "abcdef1234567890", "/", root_index)
     assert service._browse_index_cache_path_count() == 2
     assert len(service._browse_index_groups) == 1
 
     service._remember_recursive_browse_result(
-        backup, "abcdef1234567890", "/data/photos", subtree_index
+        scope, "abcdef1234567890", "/data/photos", subtree_index
     )
 
     assert len(service._browse_index_groups) == 1
@@ -793,7 +791,9 @@ def test_get_repositories_view_flattens_locations_for_one_physical_repository(
     active = next(loc for loc in locations if loc["display_repository"] == "/repo/secret-value")
     assert active["is_active"] is True
     assert active["label"] == "demo.local"
-    assert active["config_refs"] == [{"job": "demo", "backup": "local"}]
+    assert active["users"] == [
+        {"role": "backup", "role_label": "Backup", "job": "demo", "name": "local"}
+    ]
     assert active["delete_url"] == f"/repositories/locations/{active['location_id']}/delete"
     assert active["merge_url"] == f"/repositories/locations/{active['location_id']}/merge"
     assert active["view_url"] == f"/repositories/locations/{active['location_id']}/snapshots"
@@ -801,7 +801,7 @@ def test_get_repositories_view_flattens_locations_for_one_physical_repository(
     inactive = next(loc for loc in locations if loc["display_repository"] == "/repo/other-location")
     assert inactive["is_active"] is False
     assert inactive["label"] == "Inactive"
-    assert inactive["config_refs"] == []
+    assert inactive["users"] == []
     assert len(cast(list[dict[str, object]], active["merge_targets"])) == 1
     assert "last_seen_at" not in active
     assert "last_seen_at" not in inactive
@@ -906,195 +906,6 @@ def _make_service_with_multi_job_config(
     return service, store
 
 
-def test_resolve_backup_config_for_location_returns_none_for_unknown_location(
-    tmp_path: Path,
-) -> None:
-    service, _store = _make_service_with_multi_job_config(tmp_path)
-
-    assert service.resolve_backup_config_for_location("does-not-exist") is None
-
-
-def test_resolve_backup_config_for_location_uses_own_active_config(tmp_path: Path) -> None:
-    service, store = _make_service_with_multi_job_config(tmp_path)
-    store.persist_refresh(
-        job="demo",
-        backup="local",
-        repository="/repo/secret-value",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "abcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:00:00+00:00",
-    )
-    location = store.resolve_location("local:/repo/secret-value")
-    assert location is not None
-
-    resolved = service.resolve_backup_config_for_location(str(location["location_id"]))
-
-    assert resolved is not None
-    job_name, backup_name, config = resolved
-    assert (job_name, backup_name) == ("demo", "local")
-    assert config.repository == "/repo/secret-value"
-
-
-def test_resolve_backup_config_for_location_picks_deterministically_among_active_configs(
-    tmp_path: Path,
-) -> None:
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        """
-[jobs.demo.backup.local]
-repository = "/repo/secret-value"
-sources = ["/data"]
-password = "secret-value"
-
-[jobs.zzz.backup.local]
-repository = "/repo/secret-value"
-sources = ["/data"]
-password = "secret-value"
-""".strip(),
-        encoding="utf-8",
-    )
-    store = RepositoryArtifactStore(db_path=tmp_path / "appdata.db")
-    service = RepositoryBrowserService(ConfigService(config_path), store)
-    store.persist_refresh(
-        job="demo",
-        backup="local",
-        repository="/repo/secret-value",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "abcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:00:00+00:00",
-    )
-    location = store.resolve_location("local:/repo/secret-value")
-    assert location is not None
-
-    resolved = service.resolve_backup_config_for_location(str(location["location_id"]))
-
-    assert resolved is not None
-    job_name, backup_name, _config = resolved
-    assert (job_name, backup_name) == ("demo", "local")
-
-
-def test_resolve_backup_config_for_location_borrows_donor_for_inactive_location(
-    tmp_path: Path,
-) -> None:
-    service, store = _make_service_with_multi_job_config(tmp_path)
-    # The DB still knows an inactive location sharing the same repo-id.
-    store.persist_refresh(
-        job="demo",
-        backup="local2",
-        repository="/repo/other-location",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "abcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:00:00+00:00",
-    )
-    store.persist_refresh(
-        job="demo",
-        backup="local2",
-        repository="/repo/orphaned",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "bbcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:01:00+00:00",
-    )
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        """
-[jobs.demo.backup.local]
-repository = "/repo/secret-value"
-sources = ["/data"]
-password = "secret-value"
-
-[jobs.demo.backup.local2]
-repository = "/repo/other-location"
-sources = ["/data"]
-password = "secret-value"
-""".strip(),
-        encoding="utf-8",
-    )
-    orphaned_location = store.resolve_location("local:/repo/orphaned")
-    assert orphaned_location is not None
-
-    resolved = service.resolve_backup_config_for_location(str(orphaned_location["location_id"]))
-
-    assert resolved is not None
-    job_name, backup_name, config = resolved
-    # demo.local2 is the only config currently pointing anywhere within the
-    # shared repo-id (at /repo/other-location), so it is the donor. The
-    # resolved config's path is the *location's* own path, not the donor's.
-    assert (job_name, backup_name) == ("demo", "local2")
-    assert config.repository == "/repo/orphaned"
-
-
-def test_resolve_backup_config_for_location_picks_deterministic_donor_among_candidates(
-    tmp_path: Path,
-) -> None:
-    service, store = _make_service_with_multi_job_config(tmp_path)
-    store.persist_refresh(
-        job="demo",
-        backup="local",
-        repository="/repo/secret-value",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "abcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:00:00+00:00",
-    )
-    store.persist_refresh(
-        job="demo",
-        backup="local2",
-        repository="/repo/secret-value",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "abcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:00:00+00:00",
-    )
-    store.persist_refresh(
-        job="demo",
-        backup="local",
-        repository="/repo/orphaned",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "bbcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:01:00+00:00",
-    )
-    orphaned_location = store.resolve_location("local:/repo/orphaned")
-    assert orphaned_location is not None
-
-    resolved = service.resolve_backup_config_for_location(str(orphaned_location["location_id"]))
-
-    assert resolved is not None
-    job_name, backup_name, config = resolved
-    # Both demo.local and demo.local2 currently point at /repo/secret-value
-    # (same location_id) -- sorted (job, backup) tuples put "local" first.
-    assert (job_name, backup_name) == ("demo", "local")
-    assert config.repository == "/repo/orphaned"
-
-
-def test_resolve_backup_config_for_location_returns_none_without_any_donor(
-    tmp_path: Path,
-) -> None:
-    config_path = tmp_path / "config.toml"
-    config_path.write_text("", encoding="utf-8")
-    store = RepositoryArtifactStore(db_path=tmp_path / "appdata.db")
-    service = RepositoryBrowserService(ConfigService(config_path), store)
-    store.persist_refresh(
-        job="ghost",
-        backup="local",
-        repository="/repo/orphaned",
-        backend_repository_id="repo-id",
-        artifacts=[{"id": "abcdef1234567890", "paths": ["/data"]}],
-        stats={"mode": "raw-data", "total_size_bytes": 1, "snapshots_count": 1},
-        observed_at="2026-06-01T12:00:00+00:00",
-    )
-    orphaned_location = store.resolve_location("local:/repo/orphaned")
-    assert orphaned_location is not None
-
-    resolved = service.resolve_backup_config_for_location(str(orphaned_location["location_id"]))
-
-    assert resolved is None
-
-
 def _orphaned_location_without_donor(tmp_path: Path) -> tuple[RepositoryBrowserService, str]:
     """Build a service/location pair with no active config and no donor."""
     config_path = tmp_path / "config.toml"
@@ -1113,121 +924,6 @@ def _orphaned_location_without_donor(tmp_path: Path) -> tuple[RepositoryBrowserS
     location = store.resolve_location("local:/repo/orphaned")
     assert location is not None
     return service, str(location["location_id"])
-
-
-def test_build_adhoc_backup_config_with_password(tmp_path: Path) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-
-    config = service.build_adhoc_backup_config(
-        location_id, password="hunter2", password_env=None, password_file=None
-    )
-
-    assert config.repository == "/repo/orphaned"
-    assert config.credentials.password == "hunter2"
-    assert config.credentials.password_env is None
-    assert config.credentials.password_file is None
-
-
-def test_build_adhoc_backup_config_with_password_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-    monkeypatch.setenv("DK_TEST_ADHOC_PASSWORD", "from-env")
-
-    config = service.build_adhoc_backup_config(
-        location_id, password=None, password_env="DK_TEST_ADHOC_PASSWORD", password_file=None
-    )
-
-    assert config.repository == "/repo/orphaned"
-    assert config.credentials.password == "from-env"
-    assert config.credentials.password_env == "DK_TEST_ADHOC_PASSWORD"
-    assert config.credentials.password_file is None
-
-
-def test_build_adhoc_backup_config_with_password_file(tmp_path: Path) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-    password_file = tmp_path / "restic.pw"
-    password_file.write_text("file-secret", encoding="utf-8")
-
-    config = service.build_adhoc_backup_config(
-        location_id, password=None, password_env=None, password_file=str(password_file)
-    )
-
-    assert config.repository == "/repo/orphaned"
-    assert config.credentials.password is None
-    assert config.credentials.password_env is None
-    assert config.credentials.password_file == str(password_file)
-
-
-def test_build_adhoc_backup_config_rejects_unknown_location(tmp_path: Path) -> None:
-    service, _store = _make_service_with_multi_job_config(tmp_path)
-
-    with pytest.raises(ServiceError, match="Location not found"):
-        service.build_adhoc_backup_config(
-            "does-not-exist", password="x", password_env=None, password_file=None
-        )
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"password": None, "password_env": None, "password_file": None},
-        {"password": "a", "password_env": "B", "password_file": None},
-        {"password": "a", "password_env": None, "password_file": "/x"},
-        {"password": None, "password_env": "B", "password_file": "/x"},
-        {"password": "a", "password_env": "B", "password_file": "/x"},
-    ],
-)
-def test_build_adhoc_backup_config_rejects_non_exclusive_credentials(
-    tmp_path: Path, kwargs: dict[str, str | None]
-) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-
-    with pytest.raises(ServiceError, match="mutually exclusive|is required"):
-        service.build_adhoc_backup_config(location_id, **kwargs)
-
-
-def test_build_adhoc_backup_config_rejects_unset_env_var(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-    monkeypatch.delenv("DK_TEST_UNSET_ADHOC_VAR", raising=False)
-
-    with pytest.raises(ServiceError, match="DK_TEST_UNSET_ADHOC_VAR.*not set"):
-        service.build_adhoc_backup_config(
-            location_id, password=None, password_env="DK_TEST_UNSET_ADHOC_VAR", password_file=None
-        )
-
-
-def test_build_adhoc_backup_config_rejects_empty_env_var(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-    monkeypatch.setenv("DK_TEST_EMPTY_ADHOC_VAR", "")
-
-    with pytest.raises(ServiceError, match="DK_TEST_EMPTY_ADHOC_VAR.*empty"):
-        service.build_adhoc_backup_config(
-            location_id, password=None, password_env="DK_TEST_EMPTY_ADHOC_VAR", password_file=None
-        )
-
-
-def test_build_adhoc_backup_config_rejects_relative_password_file(tmp_path: Path) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-
-    with pytest.raises(ServiceError, match="absolute"):
-        service.build_adhoc_backup_config(
-            location_id, password=None, password_env=None, password_file="relative/restic.pw"
-        )
-
-
-def test_build_adhoc_backup_config_rejects_missing_password_file(tmp_path: Path) -> None:
-    service, location_id = _orphaned_location_without_donor(tmp_path)
-    missing_path = tmp_path / "does-not-exist.pw"
-
-    with pytest.raises(ServiceError, match="does not exist"):
-        service.build_adhoc_backup_config(
-            location_id, password=None, password_env=None, password_file=str(missing_path)
-        )
 
 
 def test_get_location_snapshots_view_reads_snapshots_for_location(tmp_path: Path) -> None:
@@ -1250,7 +946,9 @@ def test_get_location_snapshots_view_reads_snapshots_for_location(tmp_path: Path
     assert view["repository"] == "/repo/secret-value"
     assert view["is_active"] is True
     assert view["label"] == "demo.local"
-    assert view["config_refs"] == [{"job": "demo", "backup": "local"}]
+    assert view["users"] == [
+        {"role": "backup", "role_label": "Backup", "job": "demo", "name": "local"}
+    ]
     assert view["refresh_url"] == f"/repositories/locations/{location_id}/refresh"
     assert len(view["snapshots"]) == 1
     snapshot = view["snapshots"][0]
@@ -1337,8 +1035,8 @@ def test_get_location_snapshots_view_marks_inactive_location(tmp_path: Path) -> 
 
     assert view["is_active"] is False
     assert view["label"] == "Inactive"
-    assert view["config_refs"] == []
-    assert view["refresh_url"] is None
+    assert view["users"] == []
+    assert view["refresh_url"] == f"/repositories/locations/{view['location_id']}/refresh"
 
 
 def test_get_location_snapshots_view_raises_not_found_for_unknown_location(
@@ -1383,7 +1081,7 @@ def test_get_location_snapshot_view_reads_metadata_without_restore_target(
     snapshot = cast(dict[str, Any], view["snapshot"])
     assert snapshot["id"] == "abcdef1234567890"
     assert snapshot["short_id"] == "abcdef12"
-    assert view["needs_adhoc_credentials"] is False
+    assert view["credential_field_data"]["origin"] == "demo: local"
 
 
 def test_get_location_snapshot_view_needs_adhoc_credentials_when_truly_orphaned(
@@ -1393,7 +1091,7 @@ def test_get_location_snapshot_view_needs_adhoc_credentials_when_truly_orphaned(
 
     view = asyncio.run(service.get_location_snapshot_view(location_id, "abcdef12"))
 
-    assert view["needs_adhoc_credentials"] is True
+    assert view["credential_field_data"]["origin"] is None
 
 
 def test_get_location_snapshot_view_raises_not_found_for_unknown_location(

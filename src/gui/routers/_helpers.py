@@ -1,14 +1,43 @@
 from collections.abc import Mapping
 from typing import Annotated, TypeAlias, cast
 
-from fastapi import HTTPException, Path, Request
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, Form, HTTPException, Path, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ...services.errors import ServiceError
 from ...services.factory import ServiceContainer
+from ...services.location_access import CredentialInput
 
 ResourceName: TypeAlias = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]+$")]
 RUN_STATUS_CHANGED_EVENT = "run-status-changed"
+
+
+def _credential_input(
+    credential_mode: str = Form(""),
+    credential_password: str = Form(""),
+    credential_password_env: str = Form(""),
+    credential_password_file: str = Form(""),
+    credential_initial_mode: str = Form(""),
+    credential_initial_value: str = Form(""),
+) -> CredentialInput | None:
+    """Read the shared password field; None if the page has none."""
+    if not credential_mode:
+        return None
+    values = {
+        # Ein Passwort darf mit Leerzeichen beginnen oder enden.
+        "password": credential_password,
+        "password_env": credential_password_env.strip(),
+        "password_file": credential_password_file.strip(),
+    }
+    return CredentialInput(
+        mode=credential_mode,
+        value=values.get(credential_mode, ""),
+        initial_mode=credential_initial_mode,
+        initial_value=credential_initial_value,
+    )
+
+
+CredentialForm: TypeAlias = Annotated[CredentialInput | None, Depends(_credential_input)]
 
 
 def get_services(request: Request) -> ServiceContainer:
@@ -42,6 +71,21 @@ def service_error_to_fragment(
         template,
         {"error": {"code": exc.code, "message": exc.message}},
     )
+
+
+def redirect_or_error(request: Request, url: str, error: ServiceError | None = None) -> Response:
+    """Answer a form whose error is shown next to it.
+
+    HTMX requests load ``url`` or get the error as a fragment, plain form posts
+    are redirected or get the error page.
+    """
+    if error is None:
+        if wants_fragment(request):
+            return HTMLResponse("", headers={"HX-Redirect": url})
+        return RedirectResponse(url=url, status_code=303)
+    if wants_fragment(request):
+        return service_error_to_fragment(request, error)
+    raise service_error_to_http(error) from error
 
 
 def template_response(

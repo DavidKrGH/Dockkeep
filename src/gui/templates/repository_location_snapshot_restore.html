@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_header, help_link %}
+{% from "_macros.html" import credential_field, page_header, help_link %}
 {% block title %}Restore Snapshot - Dockkeep{% endblock %}
 
 {% block content %}
@@ -42,6 +42,8 @@
           <dd class="font-mono text-slate-800 dark:text-slate-200 break-all">{{ snapshot_id }}</dd>
         </dl>
 
+        {{ credential_field(credential_field_data, "/repositories/locations/" ~ location_id ~ "/credentials/reset") }}
+
         <fieldset>
           <legend class="form-label">
             Mode
@@ -71,7 +73,7 @@
             </span>
           </div>
           <div id="repository-browser"
-               hx-get="{{ browse_url }}&browser_mode=restore"
+               hx-post="{{ browse_url }}&browser_mode=restore"
                hx-trigger="load"
                hx-swap="innerHTML"
                hx-indicator="#repository-browser-loading">
@@ -143,33 +145,6 @@
           Overwrite existing files
         </label>
 
-        {% if needs_adhoc_credentials %}
-        <fieldset class="panel-soft p-4">
-          <legend class="px-1 text-xs font-semibold uppercase text-slate-500 dark:text-slate-400">Ad-hoc credentials</legend>
-          <p class="form-help mb-3">
-            No configured backup currently has credentials for this location.
-            Provide one to run this restore - it will not be saved anywhere.
-            {{ help_link("restore", "Help: ad-hoc credentials") }}
-          </p>
-          <div class="grid gap-3" data-credential-scope>
-            <select name="adhoc_credential_mode" data-credential-mode class="form-control">
-              <option value="password">Password</option>
-              <option value="password_env">Environment variable</option>
-              <option value="password_file">Password file</option>
-            </select>
-            <div data-cred="password">
-              <input type="password" name="adhoc_password" class="form-control" placeholder="Repository password">
-            </div>
-            <div data-cred="env">
-              <input type="text" name="adhoc_password_env" class="form-control font-mono" placeholder="RESTIC_PASSWORD">
-            </div>
-            <div data-cred="file">
-              <input type="text" name="adhoc_password_file" class="form-control font-mono" placeholder="/run/secrets/restic.pw">
-            </div>
-          </div>
-        </fieldset>
-        {% endif %}
-
         <p id="restore-scope-summary"
            class="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800 dark:bg-blue-900/30 dark:text-blue-200"
            aria-live="polite">
@@ -210,5 +185,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', path='/js/credential-field.js') }}?v={{ asset_version }}" defer></script>
 <script src="{{ url_for('static', path='/js/restore.js') }}?v={{ asset_version }}" defer></script>
 {% endblock %}

@@ -1745,6 +1745,7 @@ def test_run_backup_run_id_wiring_depends_on_owner(
         socket_path=tmp_path / "ctl.sock",
         history_db_path=tmp_path / "appdata.db",
         on_backup_success=on_backup_success,
+        on_rclone_success=on_backup_success,
     )
 
     async def run() -> None:
@@ -1757,10 +1758,12 @@ def test_run_backup_run_id_wiring_depends_on_owner(
             assert mock_cls.call_args.kwargs["run_id"] == records[0].run_id
             assert mock_cls.call_args.kwargs["run_history_service"] is not None
             assert mock_cls.call_args.kwargs["on_backup_success"] is on_backup_success
+            assert mock_cls.call_args.kwargs["on_rclone_success"] is on_backup_success
         else:
             assert mock_cls.call_args.kwargs["run_id"] is None
             assert mock_cls.call_args.kwargs["run_history_service"] is None
             assert mock_cls.call_args.kwargs["on_backup_success"] is None
+            assert mock_cls.call_args.kwargs["on_rclone_success"] is None
 
     asyncio.run(run())
 
@@ -1779,6 +1782,7 @@ def test_run_workflow_run_id_wiring_depends_on_owner(
         socket_path=tmp_path / "ctl.sock",
         history_db_path=tmp_path / "appdata.db",
         on_backup_success=on_backup_success,
+        on_rclone_success=on_backup_success,
     )
 
     async def run() -> None:
@@ -1790,9 +1794,11 @@ def test_run_workflow_run_id_wiring_depends_on_owner(
         if owner == "gui":
             assert mock_cls.call_args.kwargs["run_id"] == records[0].run_id
             assert mock_cls.call_args.kwargs["on_backup_success"] is on_backup_success
+            assert mock_cls.call_args.kwargs["on_rclone_success"] is on_backup_success
         else:
             assert mock_cls.call_args.kwargs["run_id"] is None
             assert mock_cls.call_args.kwargs["on_backup_success"] is None
+            assert mock_cls.call_args.kwargs["on_rclone_success"] is None
 
     asyncio.run(run())
 
@@ -1826,6 +1832,7 @@ def test_run_rclone_run_id_wiring_depends_on_owner(tmp_path: Path, owner: str) -
         socket_path=tmp_path / "ctl.sock",
         history_db_path=tmp_path / "appdata.db",
         on_backup_success=on_backup_success,
+        on_rclone_success=on_backup_success,
     )
 
     async def run() -> None:
@@ -1837,8 +1844,10 @@ def test_run_rclone_run_id_wiring_depends_on_owner(tmp_path: Path, owner: str) -
         if owner == "gui":
             assert mock_cls.call_args.kwargs["run_id"] == records[0].run_id
             assert mock_cls.call_args.kwargs["on_backup_success"] is on_backup_success
+            assert mock_cls.call_args.kwargs["on_rclone_success"] is on_backup_success
         else:
             assert mock_cls.call_args.kwargs["run_id"] is None
             assert mock_cls.call_args.kwargs["on_backup_success"] is None
+            assert mock_cls.call_args.kwargs["on_rclone_success"] is None
 
     asyncio.run(run())

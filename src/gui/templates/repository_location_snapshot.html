@@ -1,6 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_header %}
+{% from "_macros.html" import credential_field, page_header %}
 {% block title %}Repository Snapshot - Dockkeep{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', path='/js/credential-field.js') }}?v={{ asset_version }}" defer></script>
+{% endblock %}
 
 {% block content %}
 {% call page_header(
@@ -75,6 +79,10 @@
     </div>
   </section>
 
+  <section class="panel panel-body">
+    {{ credential_field(credential_field_data, "/repositories/locations/" ~ location_id ~ "/credentials/reset") }}
+  </section>
+
   <section class="panel">
     <div class="panel-header">
       <span class="text-sm font-semibold text-slate-800 dark:text-slate-200">Browse files</span>
@@ -87,7 +95,8 @@
       </span>
     </div>
     <div id="repository-browser"
-         hx-get="{{ browse_url }}"
+         hx-post="{{ browse_url }}"
+         hx-include="[data-credential-scope]"
          hx-trigger="load"
          hx-swap="innerHTML"
          hx-indicator="#repository-browser-loading">

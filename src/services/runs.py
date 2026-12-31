@@ -656,6 +656,11 @@ class RunService:
                 if self._stats_collector is not None
                 else None
             ),
+            on_rclone_success=(
+                self._stats_collector.collect_rclone_target_async
+                if self._stats_collector is not None
+                else None
+            ),
             on_operational_complete=mark_not_cancellable,
             run_history_service=self._run_history_service,
             run_id=run_id,

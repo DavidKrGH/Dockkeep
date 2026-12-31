@@ -14,7 +14,7 @@ from ..executors.rclone import RcloneExecutor
 from ..models.resolved_config import ResolvedBackupConfig, ResolvedJobConfig, ResolvedWorkflowConfig
 from ..utils.logging import job_logger_name, log_blank_line, log_task_context
 from ..utils.restic import resolve_env
-from .locking import canonical_resource_id
+from .repository_locations import endpoint_is_repository
 
 StepStartedCallback = Callable[[str, str, str, str, object], Awaitable[str | None]]
 StepFinishedCallback = Callable[[str | None, str, bool, str | None, bool], Awaitable[None]]
@@ -410,9 +410,8 @@ class WorkflowEngine:
 
     def _restic_env_for_source(self, source: str) -> dict[str, str] | None:
         """Liefert den Repository-Zugang, wenn ein Backup dieses Jobs dorthin schreibt."""
-        source_id = canonical_resource_id(source, allow_direct_rclone=True)
         for backup in self.job_config.backup.values():
-            if canonical_resource_id(backup.repository, allow_direct_rclone=False) == source_id:
+            if endpoint_is_repository(source, backup.repository):
                 return resolve_env(backup.credentials.password, backup.credentials.password_file)
         return None
 

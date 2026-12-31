@@ -1,0 +1,567 @@
+"""Off-site copies end to end: configuration, services, routes, and pages.
+
+Only the Restic process is replaced. ``FakeRestic`` holds repositories with
+passwords and snapshots and records every command, so the tests see which
+password was tried where and whether a lock could have been written.
+"""
+
+import asyncio
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.core.job_runner import JobRunner
+from src.core.subprocesses import CommandResult, StreamedCommandResult
+from src.gui.app import create_app
+from src.services.errors import ServiceError
+
+LOCAL = "/backups/App"
+OFFSITE = "rclone:Dav:/R/App"
+OFFSITE_KEY = "rclone:Dav:R/App"
+SECRET = "job-secret-value"
+
+CONFIG = f"""
+[jobs.App.backup.Main]
+repository = "{LOCAL}"
+sources = ["/data"]
+password = "{SECRET}"
+
+[jobs.App.rclone.Main]
+source = "{LOCAL}"
+target = "Dav:/R/App"
+
+[jobs.Media.rclone.Up]
+source = "/media"
+target = "Dav:/Media"
+"""
+
+
+@dataclass
+class Repo:
+    snapshots: list[str]
+    passwords: set[str] = field(default_factory=lambda: {SECRET})
+    repository_id: str = "repo-id"
+    error: str | None = None
+
+
+@dataclass
+class FakeRestic:
+    repos: dict[str, Repo]
+    calls: list[tuple[list[str], dict[str, str], int | None]] = field(default_factory=list)
+
+    def _answer(self, argv: list[str], env: dict[str, str]) -> tuple[int, str, str]:
+        repo = self.repos.get(argv[2])
+        if repo is None:
+            return 10, "", "repository does not exist"
+        if repo.error is not None:
+            return 1, "", repo.error
+        password = env.get("RESTIC_PASSWORD")
+        if password is None and "RESTIC_PASSWORD_FILE" in env:
+            password = Path(env["RESTIC_PASSWORD_FILE"]).read_text(encoding="utf-8")
+        if password not in repo.passwords:
+            return 12, "", "wrong password or no key found"
+        command = next(part for part in argv[3:] if not part.startswith("--"))
+        if command == "cat":
+            return 0, json.dumps({"id": repo.repository_id}), ""
+        if command == "snapshots":
+            items = [{"id": name * 8, "time": "2026-06-01T10:00:00Z"} for name in repo.snapshots]
+            return 0, json.dumps(items), ""
+        if command == "stats":
+            return 0, json.dumps({"total_size": 5, "snapshots_count": len(repo.snapshots)}), ""
+        if command == "ls":
+            node = {"message_type": "node", "type": "file", "path": "/found.txt", "size": 1}
+            return 0, '{"message_type": "snapshot"}\n' + json.dumps(node), ""
+        return 0, "restored", ""
+
+    async def run(
+        self, argv: list[str], *, env: dict[str, str], timeout: int | None = None
+    ) -> CommandResult:
+        self.calls.append((argv, env, timeout))
+        return CommandResult(*self._answer(argv, env))
+
+    async def stream(self, argv: list[str], **kwargs: Any) -> StreamedCommandResult:
+        self.calls.append((argv, kwargs["env"], kwargs["timeout"]))
+        code, out, err = self._answer(argv, kwargs["env"])
+        kwargs["on_stdout"](out.encode())
+        kwargs["on_stderr"](err.encode())
+        return StreamedCommandResult(code, out, err)
+
+    def commands(self, repository: str) -> list[list[str]]:
+        return [argv for argv, _env, _timeout in self.calls if argv[2] == repository]
+
+
+@dataclass
+class World:
+    restic: FakeRestic
+    client: TestClient
+    root: Path
+
+    @property
+    def services(self) -> Any:
+        return self.client.app.state.services  # type: ignore[attr-defined]
+
+    def configure(self, text: str) -> None:
+        (self.root / "config.toml").write_text(text, encoding="utf-8")
+
+    def location(self, key: str) -> dict[str, Any] | None:
+        return self.services.backup_artifact_store.resolve_location(key)
+
+    def url(self, key: str = OFFSITE_KEY) -> str:
+        location = self.location(key)
+        assert location is not None
+        return f"/repositories/locations/{location['location_id']}"
+
+    def snapshots(self, key: str = OFFSITE_KEY) -> list[str]:
+        location = self.location(key)
+        assert location is not None
+        artifacts = self.services.backup_artifact_store.list_present_artifacts(
+            location["repository_id"], location_id=location["location_id"]
+        )
+        return sorted(str(item["backend_artifact_id"])[0] for item in artifacts)
+
+    def refresh_page(self) -> None:
+        response = self.client.post("/repositories/refresh", follow_redirects=False)
+        assert response.status_code == 303
+
+    def post(self, url: str, **data: str) -> Any:
+        return self.client.post(url, data=data, headers={"HX-Request": "true"})
+
+
+async def _stay_connected(_request: object) -> None:
+    await asyncio.Event().wait()
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    for name in ("LOG", "LOCK", "RESTORE"):
+        path = tmp_path / name.lower()
+        path.mkdir()
+        monkeypatch.setenv(f"DK_{name}_DIR", str(path))
+    for name in ("DK_STATS_TIMEOUT", "DK_BROWSE_TIMEOUT"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / "config.toml").write_text(CONFIG, encoding="utf-8")
+    restic = FakeRestic({LOCAL: Repo(["a", "b"]), OFFSITE: Repo(["a"])})
+    app = create_app(tmp_path / "config.toml", appdata_dir=tmp_path / "appdata")
+    with (
+        # Der TestClient blockiert den Event-Loop, wenn auf einen Abbruch gewartet wird.
+        patch("src.gui.routers.restore._wait_for_disconnect", _stay_connected),
+        patch("src.services.repositories.run_command", restic.run),
+        patch("src.services.repository_browser.stream_command", restic.stream),
+        patch("src.services.restore.stream_command", restic.stream),
+    ):
+        yield World(restic, TestClient(app), tmp_path)
+
+
+def _entry(mode: str, value: str, initial_mode: str = "password", initial: str = "") -> Any:
+    return {
+        "credential_mode": mode,
+        f"credential_{mode}": value,
+        "credential_initial_mode": initial_mode,
+        "credential_initial_value": initial,
+    }
+
+
+def test_refresh_reads_each_location_once_and_keeps_states_apart(world: World) -> None:
+    world.refresh_page()
+
+    assert world.snapshots("local:/backups/App") == ["a", "b"]
+    assert world.snapshots() == ["a"]
+    assert len(world.restic.commands(LOCAL)) == 3
+    assert [argv[4:] for argv in world.restic.commands(OFFSITE)] == [
+        ["cat", "config", "--json"],
+        ["snapshots", "--json"],
+    ]
+    assert not world.restic.commands("rclone:Dav:/Media")
+    page = world.client.get("/repositories").text
+    assert "Backup &middot; App: Main" in page
+    assert "Rclone source &middot; App: Main" in page
+    assert "Rclone target &middot; App: Main" in page
+    assert "Dav:/Media" not in page
+    assert page.count("repository-summary-title") == 1
+
+
+def test_offsite_commands_never_lock_and_have_their_own_time_limits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.configure(
+        CONFIG.replace('target = "Dav:/R/App"', "\\g").replace(
+            "\\g", ('target = "Dav:/R/App"\nrclone_timeout = 77')
+        )
+    )
+    world.refresh_page()
+    base = f"{world.url()}/snapshots/aaaaaaaa"
+    assert "found.txt" in world.post(f"{base}/browse?path=/").text
+    assert world.post(f"{base}/prefetch?path=/").status_code == 200
+    assert (
+        world.post(
+            "/restore/preview", location_id=world.url().rsplit("/", 1)[1], snapshot_id="aaaaaaaa"
+        ).status_code
+        == 200
+    )
+
+    offsite = [(argv, timeout) for argv, _env, timeout in world.restic.calls if argv[2] == OFFSITE]
+    assert all("--no-lock" in argv for argv, _timeout in offsite)
+    assert [timeout for _argv, timeout in offsite] == [120, 120, 120, 120, 77]
+    assert all("--no-lock" not in argv for argv in world.restic.commands(LOCAL))
+
+    world.restic.calls.clear()
+    monkeypatch.setenv("DK_BROWSE_TIMEOUT", "9")
+    world.post(f"{base}/browse?path=/other")
+    assert world.restic.calls[-1][2] == 9
+
+
+def test_remote_used_only_by_a_backup_keeps_locks_and_size(world: World) -> None:
+    world.configure(
+        '[jobs.Up.backup.Dav]\nrepository = "rclone:Dav:/R/App"\n'
+        f'sources = ["/data"]\npassword = "{SECRET}"\n'
+    )
+    world.refresh_page()
+
+    assert [argv[3] for argv in world.restic.commands(OFFSITE)] == ["cat", "stats", "snapshots"]
+
+
+def test_backup_repository_that_is_also_a_target_is_read_once_without_lock(world: World) -> None:
+    world.configure(
+        CONFIG + '[jobs.Up.backup.Dav]\nrepository = "rclone:Dav:R/App"\n'
+        f'sources = ["/data"]\npassword = "{SECRET}"\n'
+    )
+    world.restic.repos["rclone:Dav:R/App"] = Repo(["a"])
+    world.refresh_page()
+
+    commands = world.restic.commands("rclone:Dav:R/App")
+    assert [argv[3:5] for argv in commands] == [
+        ["--no-lock", "cat"],
+        ["--no-lock", "stats"],
+        ["--no-lock", "snapshots"],
+    ]
+
+
+def test_empty_list_is_stored_and_failed_read_changes_nothing(world: World) -> None:
+    world.refresh_page()
+    world.restic.repos[OFFSITE].error = "connection refused"
+    response = world.post(f"{world.url()}/refresh")
+    assert "connection refused" in response.text
+    assert world.snapshots() == ["a"]
+
+    world.restic.repos[OFFSITE] = Repo([])
+    response = world.post(f"{world.url()}/refresh")
+    assert response.headers["HX-Redirect"] == f"{world.url()}/snapshots"
+    assert world.snapshots() == []
+
+
+def test_lost_local_repository_does_not_hide_the_copy(world: World) -> None:
+    del world.restic.repos[LOCAL]
+    world.refresh_page()
+
+    assert world.location("local:/backups/App") is None
+    assert world.snapshots() == ["a"]
+    page = world.client.get(f"{world.url()}/snapshots").text
+    assert "Last read:" in page
+    assert "repository-growth-data" not in page
+
+
+def test_second_password_is_tried_and_remembered(world: World) -> None:
+    world.configure(
+        CONFIG + f'[jobs.Zz.backup.Old]\nrepository = "{LOCAL}"\n'
+        'sources = ["/data"]\npassword = "old-secret"\n'
+    )
+    world.restic.repos[OFFSITE].passwords = {"old-secret"}
+    world.refresh_page()
+    assert world.snapshots() == ["a"]
+    assert "From Zz: Old." in world.client.get(f"{world.url()}/snapshots").text
+
+    world.restic.calls.clear()
+    world.post(f"{world.url()}/refresh")
+    assert {env["RESTIC_PASSWORD"] for _argv, env, _t in world.restic.calls} == {"old-secret"}
+
+
+def test_other_errors_do_not_try_the_next_password(world: World) -> None:
+    world.configure(
+        CONFIG + f'[jobs.Zz.backup.Old]\nrepository = "{LOCAL}"\n'
+        'sources = ["/data"]\npassword = "old-secret"\n'
+    )
+    world.restic.repos[OFFSITE].error = "timeout"
+    world.refresh_page()
+
+    assert len(world.restic.commands(OFFSITE)) == 1
+
+
+def test_unread_location_asks_for_a_password_and_joins_its_repository(world: World) -> None:
+    world.restic.repos[OFFSITE].passwords = {"old-secret"}
+    world.refresh_page()
+    page = world.client.get("/repositories").text
+    assert "Password needed" in page
+    match = re.search(r'action="(/repositories/unread/\w+/refresh)"', page)
+    assert match is not None
+
+    empty = {"initial_mode": "password_env"}
+    wrong = world.post(match[1], **_entry("password", "typed-wrong", **empty))
+    assert "does not open this repository" in wrong.text
+    right = world.post(match[1], **_entry("password", "old-secret", **empty))
+    assert right.headers["HX-Redirect"] == "/repositories"
+
+    page = world.client.get("/repositories").text
+    assert "Password needed" not in page
+    assert page.count("repository-summary-title") == 1
+    unknown = world.post(f"/repositories/unread/{'0' * 32}/refresh")
+    assert "not part of the configuration" in unknown.text
+
+
+@pytest.mark.parametrize("mode", ["password", "password_env", "password_file"])
+def test_every_kind_of_entry_works_for_refresh_browse_and_restore(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    world.refresh_page()
+    world.restic.repos[OFFSITE].passwords = {"typed-secret"}
+    (world.root / "pw").write_text("typed-secret", encoding="utf-8")
+    monkeypatch.setenv("TYPED", "typed-secret")
+    value = {"password": "typed-secret", "password_env": "TYPED"}.get(mode, str(world.root / "pw"))
+    entry = _entry(mode, value)
+    base = f"{world.url()}/snapshots/aaaaaaaa"
+    restore = {"location_id": world.url().rsplit("/", 1)[1], "snapshot_id": "aaaaaaaa"}
+
+    assert "found.txt" in world.post(f"{base}/browse?path=/", **entry).text
+    assert "restored" in world.post("/restore/preview", **restore, **entry).text
+    assert "HX-Redirect" in world.post(f"{world.url()}/refresh", **entry).headers
+
+    # Nur Verweise werden gemerkt, ein eingetipptes Passwort nie.
+    unchanged = world.post(f"{world.url()}/refresh")
+    assert ("HX-Redirect" in unchanged.headers) is (mode != "password")
+    page = world.client.get(f"{base}/restore").text
+    assert ("Set for this location." in page) is (mode != "password")
+    world.post(f"{world.url()}/credentials/reset")
+    assert "Set for this location." not in world.client.get(f"{base}/restore").text
+
+
+def test_changed_field_never_falls_back(world: World) -> None:
+    world.refresh_page()
+    base = f"{world.url()}/snapshots/aaaaaaaa"
+    assert "found.txt" in world.post(f"{base}/browse?path=/").text
+    world.restic.calls.clear()
+
+    wrong = _entry("password", "typed-wrong")
+    restore = {"location_id": world.url().rsplit("/", 1)[1], "snapshot_id": "aaaaaaaa"}
+    # Die Liste liegt im Cache. Sie darf trotzdem nicht erscheinen.
+    browse = world.post(f"{base}/browse?path=/", **wrong).text
+    assert "found.txt" not in browse and "does not open" in browse
+    assert "does not open" in world.post("/restore/preview", **restore, **wrong).text
+    assert "does not open" in world.post(f"{world.url()}/refresh", **wrong).text
+    cleared = world.post(f"{world.url()}/refresh", **_entry("password_env", ""))
+    assert "is empty" in cleared.text
+
+    assert {env["RESTIC_PASSWORD"] for _argv, env, _t in world.restic.calls} == {"typed-wrong"}
+
+
+def test_passwords_never_leave_memory(world: World, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    world.refresh_page()
+    entry = _entry("password", "typed-wrong")
+    base = f"{world.url()}/snapshots/aaaaaaaa"
+    restore = {"location_id": world.url().rsplit("/", 1)[1], "snapshot_id": "aaaaaaaa"}
+    bodies = [
+        world.post(f"{base}/browse?path=/", **entry).text,
+        world.post("/restore/preview", **restore, **entry).text,
+        world.post(f"{world.url()}/refresh", **entry).text,
+        *(
+            world.client.get(url).text
+            for url in ("/repositories", f"{world.url()}/snapshots", base, f"{base}/restore")
+        ),
+    ]
+    page = world.client.get(f"{world.url()}/snapshots").text
+    assert "From App: Main." in page and "Taken from the job" in page
+
+    stored = b"".join(
+        path.read_bytes()
+        for path in world.root.rglob("*")
+        if path.is_file() and path.name != "config.toml"
+    )
+    for secret in (SECRET, "typed-wrong"):
+        assert all(secret not in body for body in bodies)
+        assert secret.encode() not in stored
+        assert secret not in caplog.text
+
+
+def test_inactive_location_is_refreshed_alone_and_can_be_merged(world: World) -> None:
+    world.refresh_page()
+    active = world.location(OFFSITE_KEY)
+    local = world.location("local:/backups/App")
+    assert active is not None and local is not None
+    refused = world.post(
+        f"{world.url()}/merge",
+        repository_id=active["repository_id"],
+        target_location_id=local["location_id"],
+    )
+    assert "still used by a job" in refused.text
+
+    world.configure(CONFIG.replace("Dav:/R/App", "Dav:/New"))
+    world.restic.repos["rclone:Dav:/New"] = Repo(["c"])
+    world.restic.calls.clear()
+    world.refresh_page()
+    assert not world.restic.commands(OFFSITE)
+    world.post(f"{world.url()}/refresh")
+    assert all("--no-lock" in argv for argv in world.restic.commands(OFFSITE))
+
+    target = world.location("rclone:Dav:New")
+    assert target is not None
+    merged = world.post(
+        f"{world.url()}/merge",
+        repository_id=target["repository_id"],
+        target_location_id=target["location_id"],
+    )
+    assert merged.headers["HX-Redirect"] == "/repositories"
+    assert world.location(OFFSITE_KEY) is None
+    assert world.snapshots("rclone:Dav:New") == ["c"]
+
+
+def test_merge_reports_a_target_that_cannot_be_read_again(world: World) -> None:
+    world.refresh_page()
+    source = world.location(OFFSITE_KEY)
+    target = world.location("local:/backups/App")
+    assert source is not None and target is not None
+    world.configure(CONFIG.replace("Dav:/R/App", "Dav:/New"))
+    world.restic.repos[LOCAL].error = "gone"
+
+    response = world.post(
+        f"{world.url()}/merge",
+        repository_id=source["repository_id"],
+        target_location_id=target["location_id"],
+    )
+
+    assert "were merged, but the target could not be read again" in response.text
+
+
+def test_delete_forgets_everything_stored_about_a_location(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TYPED", SECRET)
+    world.refresh_page()
+    world.post(f"{world.url()}/refresh", **_entry("password_env", "TYPED"))
+    store = world.services.backup_artifact_store
+    assert store.location_state(OFFSITE_KEY)["password_env"] == "TYPED"
+    location = world.location(OFFSITE_KEY)
+    assert location is not None
+
+    world.post(f"{world.url()}/delete", repository_id=location["repository_id"])
+
+    assert world.location(OFFSITE_KEY) is None
+    assert store.location_state(OFFSITE_KEY) == {}
+
+
+def test_state_of_a_location_that_left_the_configuration_is_pruned(world: World) -> None:
+    world.restic.repos[OFFSITE].passwords = {"other"}
+    world.refresh_page()
+    store = world.services.backup_artifact_store
+    assert store.location_state(OFFSITE_KEY) == {"rejected": True}
+
+    world.configure(CONFIG.replace("Dav:/R/App", "Dav:/New"))
+    world.refresh_page()
+
+    assert store.location_state(OFFSITE_KEY) == {}
+
+
+def test_missing_variable_is_named_and_asks_for_a_password(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOT_SET", raising=False)
+    world.configure(CONFIG.replace(f'password = "{SECRET}"', 'password_env = "NOT_SET"'))
+    world.refresh_page()
+
+    assert not world.restic.calls
+    page = world.client.get("/repositories").text
+    assert page.count("Password needed") == 2
+    assert "Environment variable NOT_SET is not set" in page
+
+
+def test_known_copy_stays_readable_after_its_backup_left_the_configuration(world: World) -> None:
+    world.refresh_page()
+    world.configure('[jobs.App.rclone.Main]\nsource = "/backups/App"\ntarget = "Dav:/R/App"\n')
+
+    page = world.client.get(f"{world.url()}/snapshots").text
+    assert "Rclone target &middot; App: Main" in page
+    assert "no password for this location" in page
+    refreshed = world.post(f"{world.url()}/refresh", **_entry("password", SECRET, "password_env"))
+    assert "HX-Redirect" in refreshed.headers
+
+
+def _run(world: World, *, steps: list[str] | None, results: dict[str, bool], dry_run: bool) -> bool:
+    config = world.services.config_service.load_active_config()
+    runner = JobRunner(
+        "App",
+        config.jobs["App"],
+        dry_run=dry_run,
+        on_rclone_success=world.services.backup_stats_collector.collect_rclone_target_async,
+    )
+
+    async def rclone(task: Any) -> bool:
+        return results[task.target]
+
+    with (
+        patch("src.core.workflow.RcloneExecutor") as rclone_mock,
+        patch("src.core.workflow.BackupExecutor") as backup_mock,
+    ):
+        rclone_mock.return_value.execute = rclone
+        backup_mock.return_value.execute = AsyncMock(return_value=False)
+        if steps is None:
+            return asyncio.run(runner.run_step("rclone.Main"))
+        return asyncio.run(runner.run_workflow("All"))
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_upload_reads_the_target_afterwards_but_not_in_a_dry_run(
+    world: World, dry_run: bool
+) -> None:
+    assert _run(world, steps=None, results={"Dav:/R/App": True}, dry_run=dry_run) is True
+    assert (world.location(OFFSITE_KEY) is None) is dry_run
+    assert not world.restic.commands(LOCAL)
+
+
+def test_failed_read_keeps_the_upload_successful_and_is_in_the_job_log(world: World) -> None:
+    world.restic.repos[OFFSITE].error = "connection refused"
+
+    assert _run(world, steps=None, results={"Dav:/R/App": True}, dry_run=False) is True
+
+    log = "".join(path.read_text() for path in (world.root / "log" / "App").rglob("*.log"))
+    assert "could not be updated: Could not read rclone:Dav:/R/App" in log
+    assert "connection refused" in log
+
+
+def test_workflow_reads_successful_uploads_even_if_another_step_fails(world: World) -> None:
+    second = '[jobs.App.rclone.Second]\nsource = "/backups/App"\ntarget = "Dav:/Second"\n'
+    # Zweite Aufgabe mit demselben Ziel: Es wird trotzdem nur einmal gelesen.
+    second += '[jobs.App.rclone.Third]\nsource = "/backups/App"\ntarget = "Dav:R/App"\n'
+    steps = ["backup.Main", "rclone.Main", "rclone.Second", "rclone.Third"]
+    world.configure(
+        CONFIG + second + f"[jobs.App.workflow.All]\ncontinue_on_error = true\n"
+        f"steps = {json.dumps(steps)}\n"
+    )
+
+    results = {"Dav:/R/App": True, "Dav:R/App": True, "Dav:/Second": False}
+    assert _run(world, steps=steps, results=results, dry_run=False) is False
+
+    assert world.snapshots() == ["a"]
+    assert len(world.restic.commands(OFFSITE)) == 2
+    assert not world.restic.commands("rclone:Dav:/Second")
+
+
+def test_target_with_ordinary_files_is_not_read(world: World) -> None:
+    collector = world.services.backup_stats_collector
+
+    asyncio.run(collector.collect_rclone_target_async("Media", "Up"))
+
+    assert not world.restic.calls
+
+
+def test_copy_is_never_a_startable_task(world: World) -> None:
+    world.refresh_page()
+
+    config = world.services.config_service.load_active_config()
+    assert list(config.jobs["App"].backup) == ["Main"]
+    with pytest.raises(ServiceError):
+        asyncio.run(world.services.run_service.start_run("App", "backup.Offsite"))

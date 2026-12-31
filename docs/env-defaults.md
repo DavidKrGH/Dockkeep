@@ -128,8 +128,8 @@ values.
 
 | Variable | Dockkeep default when env is missing | Current Compose with copied `.env` from `.env.example` | Note |
 |---|---:|---:|---|
-| `DK_STATS_TIMEOUT` | `600` | not set | Timeout for each follow-up `restic stats`/`restic snapshots` command |
-| `DK_BROWSE_TIMEOUT` | `30` | not set | Timeout for each `restic ls` command in the repository browser |
+| `DK_STATS_TIMEOUT` | `600`, copies on a remote `120` | not set | Timeout for each follow-up `restic stats`/`restic snapshots` command |
+| `DK_BROWSE_TIMEOUT` | `30`, `rclone:` repositories `120` | not set | Timeout for each `restic ls` command in the repository browser |
 | `DK_NOTIFICATION_TIMEOUT` | `10` | not set | Shared mail/Pushover provider timeout |
 | `DK_SIGTERM_GRACE_PERIOD` | `10` | not set | Seconds between SIGTERM and SIGKILL during subprocess cleanup |
 

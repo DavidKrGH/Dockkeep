@@ -118,6 +118,7 @@ class JobRunner:
         lock_retry_count: int | None = None,
         lock_retry_delay: int | None = None,
         is_known_repository: Callable[[str], bool] | None = None,
+        on_rclone_success: Callable[[str, str], Awaitable[object]] | None = None,
     ) -> None:
         """Initialisiert den JobRunner.
 
@@ -142,17 +143,23 @@ class JobRunner:
             run_id: Optional RunManager ID to attach to stats post-processing.
             is_known_repository: Optional lookup telling whether a repository was seen at a
                 location before; ``auto_init`` then refuses to create a new one there.
+            on_rclone_success: Optional async callback invoked with job and task name after
+                the run for each Rclone task that succeeded, even if another workflow step
+                failed. Not called on dry_run. Exceptions are logged and do not change the
+                result of the run.
         """
         self.job_name = job_name
         self.job_config = job_config
         self._dry_run = dry_run
         self._on_backup_success = on_backup_success
+        self._on_rclone_success = on_rclone_success
         self._on_operational_complete = on_operational_complete
         self._run_history_service = run_history_service
         self._run_id = run_id
         self._lock_retry_count = lock_retry_count or 0
         self._lock_retry_delay = lock_retry_delay
         self._last_successful_step_ids: dict[tuple[str, str], list[str]] = {}
+        self._successful_rclone_tasks: list[str] = []
         self._log_base_dir = log_base_dir if log_base_dir is not None else default_log_base_dir()
         self._lock_dir = lock_dir if lock_dir is not None else default_lock_dir()
         self.logger = setup_job_logger(
@@ -276,6 +283,7 @@ class JobRunner:
                 success = await self._run_with_job_hooks(operation)
                 self._mark_operational_complete()
                 await collect(success)
+                await self._collect_rclone_successes()
         except JobAlreadyRunningError as exc:
             self.logger.warning(
                 "── %s '%s' NOT STARTED: resource lock is already held (%s)",
@@ -365,6 +373,9 @@ class JobRunner:
         error: str | None,
         cancelled: bool = False,
     ) -> None:
+        parts = step.split(".")
+        if success and parts[0] == "rclone":
+            self._successful_rclone_tasks.append(parts[1])
         if self._run_history_service is None or run_step_id is None:
             return
         status = "success" if success else "failed"
@@ -372,7 +383,6 @@ class JobRunner:
             status = "cancelled"
         await self._run_history_service.finish_step(run_step_id, status=status, error=error)
         if success:
-            parts = step.split(".")
             if len(parts) == 3 and parts[0] == "backup" and parts[2] in _BACKUP_SUBSTEPS:
                 self._last_successful_step_ids.setdefault((parts[1], parts[2]), []).append(
                     run_step_id
@@ -414,6 +424,31 @@ class JobRunner:
                 target,
                 exc_info=True,
             )
+
+    async def _collect_rclone_successes(self) -> None:
+        """Report every successful Rclone task once per target."""
+        task_names = list(dict.fromkeys(self._successful_rclone_tasks))
+        self._successful_rclone_tasks.clear()
+        if self._dry_run or self._on_rclone_success is None:
+            return
+        seen_targets: set[ResourceLock] = set()
+        for task_name in task_names:
+            target = self.job_config.rclone[task_name].target
+            resource = resource_for_rclone_endpoint(target)
+            if resource in seen_targets:
+                continue
+            seen_targets.add(resource)
+            try:
+                await self._on_rclone_success(self.job_name, task_name)
+            except Exception as exc:
+                self.logger.warning(
+                    "Rclone task '%s' succeeded, but the snapshot list of its target %s "
+                    "could not be updated: %s",
+                    task_name,
+                    target,
+                    exc,
+                )
+                self.logger.debug("Snapshot list update failed", exc_info=True)
 
     async def _collect_backup_run_step_successes(
         self, backup_name: str, full_run_success: bool

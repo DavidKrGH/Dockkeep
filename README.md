@@ -81,7 +81,9 @@ returned.
 local directory to any Rclone remote. A deleting sync refuses to start when the
 source directory is missing or empty. If the source is a Restic repository, the
 task also refuses to overwrite a different repository at the target, so a
-repository re-created by mistake cannot replace your off-site copy.
+repository re-created by mistake cannot replace your off-site copy. The copy shows
+up next to its original with its own snapshot list, and you can browse it and
+restore from it directly.
 
 **Chain steps into workflows.** A workflow runs backups, single backup substeps,
 and Rclone tasks in a fixed order — "back up, prune, then upload" as one
@@ -501,8 +503,8 @@ the container instead, and several of them exist *only* here.
 | `DK_ALLOW_INLINE_HOOKS` | `false` | Allow inline shell commands as hooks instead of script files only |
 | `DK_APPDATA_RETENTION_DAYS` | — | Maximum age of persisted AppData records |
 | `DK_APPDATA_RETENTION_COUNT` | — | Maximum number of persisted AppData records per group |
-| `DK_STATS_TIMEOUT` | `600` | Time limit per follow-up `restic stats` / `restic snapshots` call |
-| `DK_BROWSE_TIMEOUT` | `30` | Time limit per `restic ls` in the restore browser |
+| `DK_STATS_TIMEOUT` | `600`, off-site copies `120` | Time limit per follow-up `restic stats` / `restic snapshots` call; a value you set applies to both |
+| `DK_BROWSE_TIMEOUT` | `30`, `rclone:` repositories `120` | Time limit per `restic ls` in the restore browser; a value you set applies to both |
 | `DK_NOTIFICATION_TIMEOUT` | `10` | Time limit for sending one notification (there is no TOML field for this) |
 | `DK_SIGTERM_GRACE_PERIOD` | `10` | Seconds a cancelled or timed-out command may exit cleanly before it is killed |
 | `DK_CONFIG_DIR`, `DK_LOG_DIR`, `DK_RESTORE_DIR`, `DK_APPDATA_DIR`, `DK_SCRIPTS_DIR`, `DK_LOCK_DIR` | see table above | Relocate the standard directories |
@@ -766,6 +768,43 @@ empty the old one yourself.
 To upload a repository right after the backup that filled it, put both into a
 workflow rather than giving them two schedules — that keeps the order and stops
 on the first failure.
+
+### Off-site copies on the Repositories page
+
+A copy made by an Rclone task is a complete Restic repository, so the UI treats it
+as one. The Repositories page lists it in the same card as the original, whichever
+jobs use the two, and shows for every location which tasks use it as backup,
+Rclone source, or Rclone target. Tasks that copy ordinary files do not appear.
+
+- **Each location has its own snapshot list.** Dockkeep reads it at the target
+  after every successful Rclone run and when you press *Refresh*. If reading
+  fails, the upload still counts as successful and the reason is in the job log.
+- **Nothing is written to a copy.** Reading, browsing, and restoring use
+  `--no-lock`.
+- **A list is not a check.** It shows which snapshots exist. Whether all their
+  data arrived is only proven by a restore or by `restic check`.
+- **Passwords come from your backups.** Dockkeep uses the backup whose repository
+  is copied there, and tries further known passwords if the first does not fit.
+  Every location has a password field to use a different variable, file, or
+  password. A working variable or file is remembered for that location; a typed
+  password is never stored, so reading after an Rclone run cannot use it.
+
+A Restic repository can have several passwords (`restic key add`), and Rclone
+copies them along. After you change a password, the copy still needs the old one
+until the next upload. With `sync_delete = false`, a password you removed keeps
+opening the copy.
+
+Limits:
+
+- Only a repository that is itself the source or target is recognised, not one in
+  a subdirectory.
+- A task counts as copying ordinary files if no backup in the configuration leads
+  to its source or target, unless the location was read before.
+- A task's `extra_rclone_args` are not used for reading.
+- A location that was never readable has no entry. The reason is in the log. If
+  only the password is missing, a *Password needed* card asks for it.
+- The protection that refuses a sync from a missing repository still only looks at
+  backups in the same job.
 
 ## Notifications
 
@@ -1234,6 +1273,13 @@ went up:
 rclone copy myrclone:bucket/myjob /path/to/local/restore-of-repo
 ```
 
+With Dockkeep installed again, you can do the same in the UI. Put `config.toml` and
+`rclone.conf` back, provide the password, and press *Refresh* on the Repositories
+page. The off-site copy appears with its snapshots, and *Restore* reads straight
+from the remote. Neither `/appdata` nor the local repository is needed. Files named
+in `password_file`, `source_files`, `exclude_files`, and `filter_from` must exist,
+otherwise the configuration is rejected.
+
 So the minimum you must survive with is: **the repository (or its off-site
 copy) and the password.** Everything else — Dockkeep, the configuration, the
 history, this container — is convenience.
@@ -1262,7 +1308,9 @@ history, this container — is convenience.
 | Notification sent despite `notify_on_* = false` | A lower level overrides a higher one — check the resolved value in *Effective config*. |
 | Notification timeout | Raise `DK_NOTIFICATION_TIMEOUT` (seconds, default 10). There is no TOML field. |
 | Stats timeout after a successful backup | Raise `DK_STATS_TIMEOUT` (default 600 s per follow-up `restic stats`/`snapshots` call). Large repositories need more. |
-| Restore browser times out | Raise `DK_BROWSE_TIMEOUT` (default 30 s per `restic ls`). |
+| Restore browser times out | Raise `DK_BROWSE_TIMEOUT` (default 30 s per `restic ls`, 120 s for `rclone:` repositories). |
+| "None of the known passwords opens …" | The location has another password than your backups, often because it was changed and the copy is older. Enter the previous password in the field of that location. |
+| Off-site copy missing on the Repositories page | It was never read. Press *Refresh* and check `/logs/_system/`. A backup must write to the source of the Rclone task. |
 | Hook does not run | Absolute path under `/scripts`, executable, with a shebang? Inline commands need `DK_ALLOW_INLINE_HOOKS=true`. Hooks never run in dry runs. |
 | Permission errors on mounts | With `PUID`/`PGID` set, the host directories must be readable and writable by that UID/GID; Dockkeep does not chown them. |
 | `appdata.db` keeps growing | Retention is off by default — set `DK_APPDATA_RETENTION_DAYS` and/or `DK_APPDATA_RETENTION_COUNT`. |

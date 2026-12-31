@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_header %}
+{% from "_macros.html" import credential_field, location_users, page_header %}
 {% block title %}Repositories - Snapshots - Dockkeep{% endblock %}
 
 {% block head %}
+<script src="{{ url_for('static', path='/js/credential-field.js') }}?v={{ asset_version }}" defer></script>
 {% if growth_data and growth_data.has_data %}
 <script src="{{ url_for('static', path='/js/charts/chart.min.js') }}?v={{ asset_version }}" defer></script>
 <script src="{{ url_for('static', path='/js/repository-snapshots-chart.js') }}?v={{ asset_version }}" defer></script>
@@ -10,35 +11,39 @@
 {% endblock %}
 
 {% block content %}
-{% call page_header(
+{{ page_header(
   "Snapshots",
   repository,
   [
     {"label": "Repositories", "href": "/repositories"},
     {"label": label}
   ],
-  subtitle_mono=true
-) %}
-  {% if is_active %}
-  <span class="badge badge-success">{{ label }}</span>
-  {% else %}
-  <span class="badge badge-neutral">{{ label }}</span>
-  {% endif %}
-  {% if refresh_url %}
-  <form method="post"
-        action="{{ refresh_url }}"
-        hx-post="{{ refresh_url }}"
-        hx-swap="none"
-        hx-disabled-elt="find button"
-        hx-on::after-request="window.location.reload()">
-    <button type="submit"
-      class="btn btn-secondary btn-sm">
+  subtitle_mono=true,
+  help_anchor="repositories",
+  help_label="Help: locations and refresh"
+) }}
+
+<form method="post"
+      action="{{ refresh_url }}"
+      class="mb-6 panel panel-body grid gap-3"
+      hx-post="{{ refresh_url }}"
+      hx-target="#location-refresh-result"
+      hx-swap="innerHTML"
+      hx-disabled-elt="find button[type=submit]">
+  {{ location_users(users) }}
+  {{ credential_field(credential_field_data, reset_url) }}
+  <div id="location-refresh-result"></div>
+  <div class="form-actions justify-start">
+    <button type="submit" class="btn btn-secondary btn-sm">
       <span class="htmx-hide-on-request">Refresh</span>
       <span class="htmx-indicator">Refreshing...</span>
     </button>
-  </form>
-  {% endif %}
-{% endcall %}
+    <span class="form-help">
+      Reads the snapshot list from this location.
+      {% if last_read_at %}Last read: {{ last_read_at | format_datetime }}.{% endif %}
+    </span>
+  </div>
+</form>
 
 {% if growth_data and growth_data.has_data %}
 <div class="mb-6 panel panel-body">
@@ -187,19 +192,6 @@
   <p class="text-sm mb-2">No snapshot data has been cached for this location yet.</p>
   <p class="text-xs mb-4">Run a backup for this repository, then refresh this location if it does not appear here.</p>
   <div class="form-actions justify-center">
-    {% if refresh_url %}
-    <form method="post"
-          action="{{ refresh_url }}"
-          hx-post="{{ refresh_url }}"
-          hx-swap="none"
-          hx-disabled-elt="find button"
-          hx-on::after-request="window.location.reload()">
-      <button type="submit" class="btn btn-secondary btn-sm">
-        <span class="htmx-hide-on-request">Refresh location</span>
-        <span class="htmx-indicator">Refreshing...</span>
-      </button>
-    </form>
-    {% endif %}
     <a href="/" class="btn btn-secondary btn-sm">Open dashboard</a>
   </div>
 </div>
@@ -208,19 +200,6 @@
   <p class="text-sm mb-2">No snapshots are present for this location.</p>
   <p class="text-xs mb-4">The cache is available, but it does not currently contain any snapshot artifacts.</p>
   <div class="form-actions justify-center">
-    {% if refresh_url %}
-    <form method="post"
-          action="{{ refresh_url }}"
-          hx-post="{{ refresh_url }}"
-          hx-swap="none"
-          hx-disabled-elt="find button"
-          hx-on::after-request="window.location.reload()">
-      <button type="submit" class="btn btn-secondary btn-sm">
-        <span class="htmx-hide-on-request">Refresh location</span>
-        <span class="htmx-indicator">Refreshing...</span>
-      </button>
-    </form>
-    {% endif %}
     <a href="/" class="btn btn-secondary btn-sm">Open dashboard</a>
   </div>
 </div>

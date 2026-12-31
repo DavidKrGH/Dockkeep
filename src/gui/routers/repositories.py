@@ -1,12 +1,15 @@
 import asyncio
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from ...services.errors import ServiceError
 from ._helpers import (
+    CredentialForm,
+    ResourceName,
     fragment_response,
     get_services,
+    redirect_or_error,
     service_error_to_http,
     template_response,
 )
@@ -52,7 +55,7 @@ async def repository_location_snapshot_detail(
     return template_response(request, "repository_location_snapshot.html", view)
 
 
-@router.get(
+@router.post(
     "/locations/{location_id}/snapshots/{snapshot_id}/browse",
     response_class=HTMLResponse,
 )
@@ -63,6 +66,7 @@ async def repository_location_snapshot_browse(
     path: str | None = None,
     page: int = 1,
     browser_mode: str = "browse",
+    entered: CredentialForm = None,
 ) -> HTMLResponse:
     selected_path = path or request.query_params.get("path", "/")
     selected_mode = "restore" if browser_mode == "restore" else "browse"
@@ -72,6 +76,7 @@ async def repository_location_snapshot_browse(
             snapshot_id=snapshot_id,
             path=selected_path,
             page=page,
+            entered=entered,
         )
     except ServiceError as exc:
         raise service_error_to_http(exc) from exc
@@ -93,6 +98,7 @@ async def repository_location_snapshot_prefetch(
     path: str | None = None,
     page: int = 1,
     browser_mode: str = "browse",
+    entered: CredentialForm = None,
 ) -> HTMLResponse:
     selected_path = path or request.query_params.get("path", "/")
     selected_mode = "restore" if browser_mode == "restore" else "browse"
@@ -103,6 +109,7 @@ async def repository_location_snapshot_prefetch(
             snapshot_id=snapshot_id,
             path=selected_path,
             page=page,
+            entered=entered,
         )
     except ServiceError as exc:
         raise service_error_to_http(exc) from exc
@@ -129,20 +136,39 @@ async def repository_location_snapshot_restore(
     return template_response(request, "repository_location_snapshot_restore.html", view)
 
 
-@router.post("/locations/{location_id}/refresh", response_class=HTMLResponse)
-async def repository_location_snapshots_refresh(
-    location_id: str, request: Request
-) -> RedirectResponse:
-    services = get_services(request)
+@router.post("/locations/{location_id}/refresh")
+async def repository_location_refresh(
+    location_id: str, request: Request, entered: CredentialForm = None
+) -> Response:
     try:
-        targets = await services.repository_browser_service.refresh_targets_for_location(
-            location_id
+        location_id = await get_services(request).backup_stats_service.refresh_location(
+            location_id, entered
         )
-        for job_name, backup_name in targets:
-            await services.backup_stats_service.refresh_backup_stats(job_name, backup_name)
     except ServiceError as exc:
-        raise service_error_to_http(exc) from exc
-    return RedirectResponse(url=f"/repositories/locations/{location_id}/snapshots", status_code=303)
+        return redirect_or_error(request, "", exc)
+    return redirect_or_error(request, f"/repositories/locations/{location_id}/snapshots")
+
+
+@router.post("/unread/{token}/refresh")
+async def repository_unread_location_refresh(
+    token: ResourceName, request: Request, entered: CredentialForm = None
+) -> Response:
+    try:
+        await get_services(request).backup_stats_service.refresh_unread_location(token, entered)
+    except ServiceError as exc:
+        return redirect_or_error(request, "", exc)
+    return redirect_or_error(request, "/repositories")
+
+
+@router.post("/locations/{location_id}/credentials/reset")
+async def repository_location_reset_credentials(location_id: str, request: Request) -> Response:
+    try:
+        await asyncio.to_thread(
+            get_services(request).repository_browser_service.reset_location_reference, location_id
+        )
+    except ServiceError as exc:
+        return redirect_or_error(request, "", exc)
+    return redirect_or_error(request, f"/repositories/locations/{location_id}/snapshots")
 
 
 @router.post("/locations/{location_id}/delete")
@@ -168,7 +194,7 @@ async def repository_location_delete(
 async def repository_location_merge(
     location_id: str,
     request: Request,
-) -> RedirectResponse:
+) -> Response:
     services = get_services(request)
     form = await request.form()
     repository_id = form.get("repository_id")
@@ -185,5 +211,16 @@ async def repository_location_merge(
             target_location_id,
         )
     except ServiceError as exc:
-        raise service_error_to_http(exc) from exc
-    return RedirectResponse(url="/repositories", status_code=303)
+        return redirect_or_error(request, "", exc)
+    try:
+        # Der Merge vereinigt beide Snapshot-Listen. Gueltig ist nur, was am Ziel liegt.
+        await services.backup_stats_service.refresh_location(target_location_id)
+    except ServiceError as exc:
+        error = ServiceError(
+            exc.code,
+            "The locations were merged, but the target could not be read again. Its list may "
+            f"show snapshots it does not hold until a refresh succeeds. {exc.message}",
+            exc.status_code,
+        )
+        return redirect_or_error(request, "", error)
+    return redirect_or_error(request, "/repositories")

@@ -412,9 +412,9 @@
       components inside it.
     </p>
     <p class="help-copy">
-      If no configured backup holds credentials for that location any more - for example after the backup was
-      removed from the configuration - the restore page asks for <strong>ad-hoc credentials</strong>. They are
-      used for this one request only and are never written to the configuration or stored anywhere.
+      The page shows which password it will use and lets you change it, see
+      <a href="#location-passwords" class="text-link">Password of a location</a>. Restoring from an off-site copy
+      reads directly from the remote and uses the time limit of the Rclone task.
     </p>
   </section>
 
@@ -422,8 +422,10 @@
     <h2 class="help-section-title">Repositories, snapshots, and refresh</h2>
     <p class="help-copy">
       The Repositories page groups by the physical Restic repository, not by configuration: several backups
-      pointing at the same repository appear as one card with one row per storage location. Each row shows the
-      configuration currently pointing at it, or <span class="help-label">Inactive</span> if none does.
+      pointing at the same repository appear as one card with one row per storage location. A copy made by an
+      Rclone task is a location too. Each row lists every task using it - as backup, Rclone source, or Rclone
+      target - or <span class="help-label">Inactive</span> if none does. Rclone tasks that copy ordinary files
+      do not appear here.
     </p>
     <p class="help-copy">
       Snapshot lists, sizes, and the growth chart come from Dockkeep's own cache, which is filled while jobs
@@ -432,11 +434,40 @@
       without contacting the repository.
     </p>
     <p class="help-copy">
+      Every location has its own snapshot list. After each successful Rclone run, Dockkeep reads the list at the
+      target itself. If that fails, the upload still counts as successful, the previous list stays, and the
+      reason is in the job log. Reading, browsing, and restoring never write to a copy, not even a lock file.
+      The list shows which snapshots exist, not that all their data is intact: only a restore or
+      <code>restic check</code> proves that.
+    </p>
+    <p class="help-copy">
       Use <span class="help-label">Refresh</span> when the repository changed outside Dockkeep - the button on
-      the page refreshes every configured backup, the one on a location refreshes just that location. Locations
-      that no longer have an active configuration can be <span class="help-label">merged</span> into another
+      the page reads every location a task uses, the one on a location reads just that location, also an inactive
+      one. Locations that no task uses any more can be <span class="help-label">merged</span> into another
       location (when a repository moved) or deleted from the overview; this only touches the cache, never the
       repository or <code>config.toml</code>.
+    </p>
+    <p class="help-copy">
+      After a complete loss, <code>config.toml</code>, <code>rclone.conf</code>, and the password are enough: press
+      <span class="help-label">Refresh</span>, open the off-site location, and restore from it.
+    </p>
+
+    <h3 id="location-passwords" class="help-subtitle mt-4">Password of a location</h3>
+    <p class="help-copy">
+      The password field is filled from the configuration: from a backup writing to the location, otherwise from
+      the backup whose repository is copied there. If several passwords are known, Dockkeep tries one after the
+      other. A password written directly into a job is never shown.
+    </p>
+    <p class="help-copy">
+      If you change the field, only your entry is used. A variable or file that works is remembered for this
+      location until you reset it. A password you type in is used for that one request only and is never stored,
+      so reading after an Rclone run cannot use it. Jobs are not affected by this field.
+    </p>
+    <p class="help-copy">
+      A Restic repository can have several passwords, and Rclone copies them along. After a password change, the
+      copy still needs the old one until the next upload. A password you removed keeps opening a copy that is
+      made without deleting sync. A card marked <span class="help-label">Password needed</span> means that a
+      repository is configured there, but no known password opens it.
     </p>
   </section>
 
@@ -667,8 +698,9 @@ dk config validate</code></pre>
       <div>
         <dt>DK_STATS_TIMEOUT<br>DK_BROWSE_TIMEOUT</dt>
         <dd>Time limit for reading repository statistics after a run (default 600 s) and for listing snapshot
-          contents in the restore browser (default 30 s). Raise them for very large or slow repositories - a
-          timeout names the variable in the log.</dd>
+          contents in the restore browser (default 30 s). Off-site copies and browsing <code>rclone:</code>
+          repositories have a default of 120 s. A value you set applies everywhere. Raise them for very large
+          or slow repositories - a timeout names the variable in the log.</dd>
       </div>
       <div>
         <dt>DK_NOTIFICATION_TIMEOUT</dt>
