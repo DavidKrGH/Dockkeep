@@ -1929,7 +1929,7 @@ def _workflow_groups(table: TomlMapping, parent: TomlMapping | None) -> list[dic
         return _group(title, table, tuple(pf[k] for k in keys), parent=parent)
 
     return [
-        g("Basic", "schedule"),
+        g("Basic", "schedule", "continue_on_error"),
         g("Hooks", "pre_hooks", "post_hooks", "on_error_hooks", "hook_timeout"),
         g(
             "Notifications",

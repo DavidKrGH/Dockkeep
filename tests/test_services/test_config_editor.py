@@ -1774,6 +1774,25 @@ def test_save_workflow_writes_hook_timeout_override(tmp_path: Path) -> None:
     assert parsed["jobs"]["demo"]["workflow"]["nightly"]["hook_timeout"] == 120
 
 
+def test_save_workflow_writes_and_removes_continue_on_error(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    _write(config_path, _FULL)
+    svc = _make_service(config_path)
+    form = {"name": "nightly", "steps": "backup.local"}
+
+    enabled = svc.save_workflow_form(
+        job_name="demo", workflow_name="nightly", form={**form, "continue_on_error": "true"}
+    )
+    assert enabled["saved"] is True
+    assert _parsed(config_path)["jobs"]["demo"]["workflow"]["nightly"]["continue_on_error"] is True
+
+    disabled = svc.save_workflow_form(
+        job_name="demo", workflow_name="nightly", form={**form, "continue_on_error": ""}
+    )
+    assert disabled["saved"] is True
+    assert "continue_on_error" not in _parsed(config_path)["jobs"]["demo"]["workflow"]["nightly"]
+
+
 def test_save_workflow_rename_preserves_comments(tmp_path: Path) -> None:
     config_path = tmp_path / "config.toml"
     _write(

@@ -676,10 +676,12 @@ class RawWorkflowConfig(StrictConfigModel):
     Attributes:
         schedule: Cron-Ausdruck für automatische Ausführung (leer/None = nur manuell).
         steps: Geordnete Liste von Steps, die sequenziell ausgeführt werden.
+        continue_on_error: Nach einem fehlgeschlagenen Step mit dem nächsten weitermachen.
     """
 
     schedule: str | None = None
     steps: list[str] = Field(min_length=1)
+    continue_on_error: bool = False
     hook_timeout: int | None = Field(None, ge=1)
     notify_on_success: bool | None = None
     notify_on_error: bool | None = None

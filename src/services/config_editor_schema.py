@@ -82,6 +82,7 @@ _LABELS: dict[str, str] = {
     "checkers": "Checker threads",
     "cleanup": "Run cleanup automatically",
     "exclude": "Exclude patterns",
+    "continue_on_error": "Continue after a failed step",
     "exclude_caches": "Exclude cache directories",
     "exclude_files": "Exclude files",
     "extra_rclone_args": "Additional Rclone arguments",
@@ -235,6 +236,19 @@ _SYNC_DELETE_PANEL: dict[str, Any] = {
         "Use this only when the target should mirror the source.",
     ),
     "help_anchor": "rclone",
+}
+
+_CONTINUE_ON_ERROR_PANEL: dict[str, Any] = {
+    "title": "Continue after a failed step",
+    "lines": (
+        "By default a workflow stops at the first failed step.",
+        "When enabled, the remaining steps still run and the workflow is reported as failed.",
+        (
+            "Use this only for independent steps: an upload also runs after a failed "
+            "backup in the same workflow."
+        ),
+    ),
+    "help_anchor": "runs",
 }
 
 _NOTIFICATION_ENV_PANEL: dict[str, Any] = {
@@ -397,6 +411,7 @@ _INFO_PANELS: dict[tuple[str, str], tuple[dict[str, Any], ...]] = {
     ("job", "pre_hooks"): (_HOOKS_PANEL,),
     ("job", "post_hooks"): (_HOOKS_PANEL,),
     ("job", "on_error_hooks"): (_HOOKS_PANEL,),
+    ("workflow", "continue_on_error"): (_CONTINUE_ON_ERROR_PANEL,),
     ("workflow", "pre_hooks"): (_HOOKS_PANEL,),
     ("workflow", "post_hooks"): (_HOOKS_PANEL,),
     ("workflow", "on_error_hooks"): (_HOOKS_PANEL,),
@@ -419,6 +434,7 @@ _DEFAULT_HINTS: dict[tuple[str, str], str] = {
     ("global", "notify_on_success"): "no",
     ("global", "notify_on_error"): "no",
     ("global", "notify_on_skipped"): "no",
+    ("workflow", "continue_on_error"): "no",
 }
 
 # Default hints apply only where [global.backup] is inherited.
@@ -618,6 +634,7 @@ WORKFLOW_FIELDS = _fields_from_domain(
     "workflow",
     (
         "schedule",
+        "continue_on_error",
         "hook_timeout",
         "notify_on_success",
         "notify_on_error",

@@ -445,6 +445,7 @@ def resolve_config(raw: RawAppConfig) -> ResolvedAppConfig:
             workflows[workflow_name] = ResolvedWorkflowConfig(
                 schedule=workflow.schedule,
                 steps=list(workflow.steps),
+                continue_on_error=workflow.continue_on_error,
                 hooks=_assemble_hooks(workflow_raw),
                 notifications=_assemble_notifications(workflow_resolved),
                 timeouts=_assemble_timeouts(workflow_resolved),

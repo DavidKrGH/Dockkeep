@@ -299,6 +299,7 @@ class ResolvedWorkflowConfig(ResolvedModel):
     Attributes:
         schedule: Cron-Ausdruck für automatische Ausführung, oder ``None``.
         steps: Geordnete Liste von Steps, die sequenziell ausgeführt werden.
+        continue_on_error: Nach einem fehlgeschlagenen Step mit dem nächsten weitermachen.
         hooks: Effektive Hook-Kommandos.
         notifications: Effektive Benachrichtigungs-Trigger (von Job geerbt).
         timeouts: Effektiver Hook-Timeout (von Job/Global abgeleitet).
@@ -306,6 +307,7 @@ class ResolvedWorkflowConfig(ResolvedModel):
 
     schedule: str | None = None
     steps: list[str] = Field(default_factory=list)
+    continue_on_error: bool = False
     hooks: ResolvedHooksConfig = Field(default_factory=ResolvedHooksConfig)
     notifications: ResolvedNotificationsConfig = Field(default_factory=ResolvedNotificationsConfig)
     timeouts: ResolvedTimeoutsConfig = Field(default_factory=ResolvedTimeoutsConfig)

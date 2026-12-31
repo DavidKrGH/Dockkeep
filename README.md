@@ -85,7 +85,8 @@ repository re-created by mistake cannot replace your off-site copy.
 
 **Chain steps into workflows.** A workflow runs backups, single backup substeps,
 and Rclone tasks in a fixed order — "back up, prune, then upload" as one
-scheduled unit that stops at the first failure.
+scheduled unit that stops at the first failure. Independent steps can opt out of
+that with `continue_on_error`.
 
 **Schedule it, or run it by hand.** Every backup, Rclone task, and workflow takes
 a five-field cron expression. Anything without a schedule simply waits until you
@@ -633,6 +634,16 @@ feature — a typo in a field name fails loudly instead of silently doing nothin
 - `sources`, `source_files`, `tags`, `repository`, and the hook lists are set on
   their own level only and are never inherited.
 
+**A workflow stops at the first failed step** by default. With
+`continue_on_error = true` in `[jobs.<job>.workflow.<name>]` the remaining steps
+still run. The workflow is reported as failed all the same, and its log ends with
+a list of the failed steps. The setting exists only on the workflow and is not
+inherited. Use it for steps that do not depend on each other, such as several
+uploads: with "back up, then upload", the upload would also run after a failed
+backup. A full `backup.<name>` step stays one unit — if its backup fails, its
+retention and cleanup do not run. All repositories and Rclone endpoints of the
+workflow stay locked until its last step is done.
+
 **Sources belong to the backup**, not to the job: `sources` and `source_files`
 exist only in `[jobs.<job>.backup.<name>]`, and every backup needs its own — a
 second repository does not reuse the first one's sources. Putting them in
@@ -851,6 +862,11 @@ on_error_hooks = ["/scripts/start-db.sh"]
 2. the actual work (backup steps, workflow steps, the rclone call)  — failure
    runs `on_error_hooks` and aborts
 3. `post_hooks` — failure only logs a warning, the result stays successful
+
+With `continue_on_error = true`, a failed step does not abort the workflow. The
+workflow's and the job's `on_error_hooks` then run once after the last step,
+instead of the `post_hooks`. A failed workflow `pre_hook` still aborts the run
+before any step starts.
 
 **Levels nest, they do not replace each other.** A workflow's hooks wrap all of
 its steps, and each step still runs its own hooks inside that:
@@ -1239,8 +1255,8 @@ command and the backend's own output; `/logs/_system/` has everything else
   a reverse proxy that authenticates for it.
 - **No agents on other hosts.** Dockkeep backs up what is mounted into its
   container. Remote sources are Rclone's or a hook's job.
-- **No retries of failed steps.** A failed workflow step stops the workflow. The
-  next schedule is the retry; notifications tell you it happened.
+- **No retries of failed steps.** A failed workflow step stops the workflow, or is
+  passed over with `continue_on_error`. The next schedule is the retry; notifications tell you it happened.
 - **No custom backup format or database of your files.** Restic owns the data,
   Dockkeep owns the automation.
 - **No replacement for `restic` and `rclone`.** Deep maintenance stays with the

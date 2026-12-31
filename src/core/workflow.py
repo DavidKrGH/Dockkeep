@@ -54,6 +54,9 @@ class WorkflowEngine:
 
         Reihenfolge: pre_hooks → Steps → post_hooks.
         Bei pre_hook- oder Step-Fehler werden on_error_hooks ausgeführt.
+        Ein Step-Fehler bricht den Workflow ab. Mit ``continue_on_error`` laufen
+        die übrigen Steps weiter; der Workflow gilt trotzdem als fehlgeschlagen
+        und on_error_hooks laufen einmal nach dem letzten Step.
         post_hook-Fehler werden nur als Warning geloggt.
 
         Args:
@@ -61,7 +64,7 @@ class WorkflowEngine:
             workflow: Workflow-Konfiguration mit Steps-Liste.
 
         Returns:
-            True wenn alle Steps erfolgreich waren, False beim ersten Fehler.
+            True wenn alle Steps erfolgreich waren, sonst False.
         """
         dry_run_suffix = " [DRY RUN]" if self.dry_run else ""
         total = len(workflow.steps)
@@ -80,11 +83,17 @@ class WorkflowEngine:
             )
             return False
 
+        failed_steps: list[str] = []
         for i, step in enumerate(workflow.steps, 1):
             with log_task_context(step):
                 log_blank_line(self.logger)
                 self.logger.info("  [%d/%d] ── %s", i, total, step.upper())
                 success = await self.execute_step(step)
+
+                if not success and workflow.continue_on_error:
+                    failed_steps.append(step)
+                    self.logger.error("  [%d/%d] FAILED: %s", i, total, step)
+                    continue
 
                 if not success:
                     self.logger.error("  [%d/%d] FAILED: %s — workflow aborted", i, total, step)
@@ -96,6 +105,18 @@ class WorkflowEngine:
                     return False
 
                 self.logger.info("  [%d/%d] ✓ %s done", i, total, step)
+
+        if failed_steps:
+            log_blank_line(self.logger)
+            self.logger.error(
+                "  %d of %d steps failed: %s", len(failed_steps), total, ", ".join(failed_steps)
+            )
+            await self._run_hooks(
+                workflow.hooks.on_error_hooks,
+                f"workflow '{workflow_name}' on_error",
+                timeout=hook_t,
+            )
+            return False
 
         if not await self._run_hooks(
             workflow.hooks.post_hooks, f"workflow '{workflow_name}' post", timeout=hook_t
@@ -201,6 +222,9 @@ class WorkflowEngine:
         if not await self._run_hooks(
             backup.hooks.pre_hooks, f"backup '{backup_name}' pre", timeout=hook_t
         ):
+            await self._record_pre_hook_failure(
+                "backup", backup_name, backend="restic", effective_task_config=backup
+            )
             await self._run_hooks(
                 backup.hooks.on_error_hooks, f"backup '{backup_name}' on_error", timeout=hook_t
             )
@@ -328,6 +352,9 @@ class WorkflowEngine:
         if not await self._run_hooks(
             task.hooks.pre_hooks, f"rclone '{rclone_name}' pre", timeout=hook_t
         ):
+            await self._record_pre_hook_failure(
+                "rclone", rclone_name, backend="rclone", effective_task_config=task
+            )
             await self._run_hooks(
                 task.hooks.on_error_hooks, f"rclone '{rclone_name}' on_error", timeout=hook_t
             )
@@ -362,6 +389,20 @@ class WorkflowEngine:
             )
 
         return True
+
+    async def _record_pre_hook_failure(
+        self, task_type: str, task_name: str, *, backend: str, effective_task_config: object
+    ) -> None:
+        """Trägt einen Task, den sein pre_hook verhindert hat, als Fehler in die Historie ein."""
+        if self._on_step_started is None or self._on_step_finished is None:
+            return
+        step = f"{task_type}.{task_name}.pre_hooks"
+        run_step_id = await self._on_step_started(
+            step, backend, task_type, task_name, effective_task_config
+        )
+        await self._on_step_finished(
+            run_step_id, step, False, "Pre-hook failed, the task was not started", False
+        )
 
     def _restic_env_for_source(self, source: str) -> dict[str, str] | None:
         """Liefert den Repository-Zugang, wenn ein Backup dieses Jobs dorthin schreibt."""

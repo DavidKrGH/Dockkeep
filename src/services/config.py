@@ -318,7 +318,14 @@ def _effective_workflow_view(
 ) -> EffectiveTaskView:
     return {
         "name": name,
-        "summary_fields": [_schedule_field(workflow.schedule, resolver.source("schedule"))],
+        "summary_fields": [
+            _schedule_field(workflow.schedule, resolver.source("schedule")),
+            _effective_field(
+                "continue_on_error",
+                workflow.continue_on_error,
+                resolver.source("continue_on_error"),
+            ),
+        ],
         "main_group": None,
         "steps": _workflow_steps(workflow.steps),
         "groups": _visible_groups(

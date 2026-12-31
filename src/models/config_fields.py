@@ -773,6 +773,16 @@ _WORKFLOW_OWN_FIELDS: tuple[ConfigField, ...] = (
         capability="workflow",
         editor_kind="list",
     ),
+    ConfigField(
+        key="continue_on_error",
+        resolved_key="continue_on_error",
+        level="workflow",
+        kind="scalar",
+        inheritance="none",
+        default=False,
+        capability="workflow",
+        editor_kind="bool",
+    ),
 )
 
 
