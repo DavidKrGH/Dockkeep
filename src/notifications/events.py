@@ -82,14 +82,34 @@ class NotificationReportRunSummary:
 
 
 @dataclass(frozen=True)
+class NotificationReportScheduledTask:
+    """How often a task was due in a report window and how often it was started."""
+
+    job: str
+    target: str
+    planned: int
+    started: int
+
+    @property
+    def missed(self) -> int:
+        return self.planned - self.started
+
+
+@dataclass(frozen=True)
 class NotificationReportEvent:
-    """Immutable data describing a periodic report notification."""
+    """Immutable data describing a periodic report notification.
+
+    ``scheduled_since`` is set when planned runs could only be counted for the
+    last part of the window.
+    """
 
     window_start: datetime
     window_end: datetime
     generated_at: datetime
     status_counts: Mapping[str, int]
     runs: tuple[NotificationReportRunSummary, ...]
+    scheduled: tuple[NotificationReportScheduledTask, ...] = ()
+    scheduled_since: datetime | None = None
 
 
 @dataclass(frozen=True)

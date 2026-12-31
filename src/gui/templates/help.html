@@ -487,7 +487,9 @@
     <p class="help-copy">
       An optional global report schedule sends a periodic summary of finished runs. It is evaluated by the
       scheduler, and the summary covers the last complete interval; empty windows are still sent as a
-      heartbeat so a silent channel is recognisable as a problem.
+      heartbeat so a silent channel is recognisable as a problem. The summary also shows how many scheduled
+      runs were planned, started, and missed; missed runs turn it into "Needs attention". Planned runs are
+      counted since the last configuration change if that lies within the interval.
     </p>
   </section>
 

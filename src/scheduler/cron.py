@@ -32,6 +32,7 @@ from ..notifications.dispatcher import NotificationDispatcher
 from ..notifications.events import (
     NotificationReportEvent,
     NotificationReportRunSummary,
+    NotificationReportScheduledTask,
     NotificationReportStatus,
 )
 from ..services.run_control import RunControlServer, default_socket_path
@@ -49,6 +50,7 @@ from ..services.terminal_hooks import terminal_notification_only_hook, terminal_
 from ..utils.logging import cleanup_all_old_logs, setup_system_logger
 from ..utils.logging import log_base_dir as default_log_base_dir
 from ..utils.validation import load_config
+from .report_plan import compare_plan, due_time, scheduled_tasks
 from .status import SchedulerStatusError, SchedulerStatusWriter
 
 TICK_INTERVAL = 60
@@ -193,6 +195,11 @@ class CronScheduler:
         )
         self._report_buffer: deque[RunRecord] = deque(maxlen=REPORT_BUFFER_LIMIT)
         self._last_report_window_end: datetime | None = None
+        # CLI-Modus ohne Historie: ausgeloeste Faelligkeiten je Task fuer den
+        # Vergleich mit dem Zeitplan, vollstaendig ab _triggered_since.
+        self._triggered: dict[str, set[datetime]] = {}
+        self._triggered_since: datetime | None = None
+        self._config_reloaded_at: datetime | None = None
         self._stop_event = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._async_stop: asyncio.Event | None = None
@@ -402,6 +409,7 @@ class CronScheduler:
             self._config_mtime = mtime
             self._config_digest = digest
             self.config = new_config
+            self._config_reloaded_at = reload_time
             # NICHT _last_check_time setzen: das würde das Fälligkeitsfenster
             # (`not_before`) dieses Ticks auf ~[now, now] kollabieren lassen und
             # einen im regulären Fenster fälligen Run verschlucken.
@@ -477,6 +485,7 @@ class CronScheduler:
                     backup.schedule,
                 )
                 await self._run_backup(config, job_name, backup_name)
+                self._note_triggered(f"{job_name}.backup.{backup_name}", backup.schedule, now)
 
             for wf_name, workflow in job_config.workflows.items():
                 if not workflow.schedule:
@@ -496,6 +505,7 @@ class CronScheduler:
                     workflow.schedule,
                 )
                 await self._run_workflow(config, job_name, wf_name)
+                self._note_triggered(f"{job_name}.workflow.{wf_name}", workflow.schedule, now)
 
             for rclone_name, rclone in job_config.rclone.items():
                 if not rclone.schedule:
@@ -514,11 +524,20 @@ class CronScheduler:
                         rclone.schedule,
                     )
                     await self._run_rclone(config, job_name, rclone_name)
+                    self._note_triggered(f"{job_name}.rclone.{rclone_name}", rclone.schedule, now)
+
+    def _note_triggered(self, target: str, schedule: str, now: datetime) -> None:
+        """Merkt sich im CLI-Modus die Fälligkeit, die gerade einen Run ausgelöst hat."""
+        due = due_time(schedule, now)
+        if self._run_history_service is None and due is not None:
+            self._triggered.setdefault(target, set()).add(due)
 
     async def _send_report_if_due(self, config: ResolvedAppConfig, now: datetime) -> None:
         """Send the opt-in periodic run report when its global schedule is due."""
         report_schedule = getattr(config.global_.notifications, "report_schedule", None)
         if not report_schedule:
+            self._triggered.clear()
+            self._triggered_since = now
             return
         last_check_time = self._last_check_time
         not_before = last_check_time or self._start_time
@@ -552,12 +571,17 @@ class CronScheduler:
             self._report_buffer.clear()
             self._last_report_window_end = window_end
 
+        scheduled, scheduled_since = await self._scheduled_for_report(
+            config, now, window_start, window_end
+        )
         try:
             event = _report_event_from_records(
                 window_start=window_start,
                 window_end=window_end,
                 generated_at=now,
                 records=records,
+                scheduled=scheduled,
+                scheduled_since=scheduled_since,
             )
             dispatcher = NotificationDispatcher(config.global_.notifications, self.logger)
             result = await asyncio.to_thread(dispatcher.notify_report, event)
@@ -573,6 +597,70 @@ class CronScheduler:
             result.succeeded,
             result.failed,
         )
+
+    async def _scheduled_for_report(
+        self,
+        config: ResolvedAppConfig,
+        now: datetime,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> tuple[tuple[NotificationReportScheduledTask, ...], datetime | None]:
+        """Compare planned with started runs of the report window.
+
+        The current schedules only apply since the last config change, and missing
+        history must not look like missed runs. The comparison therefore starts at
+        the latest of these times; it is returned when it shortens the window.
+        """
+        try:
+            limits = [window_start]
+            if self._config_reloaded_at is not None:
+                limits.append(self._config_reloaded_at)
+            if self._config_mtime is not None:
+                limits.append(min(datetime.fromtimestamp(self._config_mtime, UTC), now))
+
+            tasks = scheduled_tasks(config)
+            schedules = {task.target: task.schedule for task in tasks}
+            if self._run_history_service is not None:
+                starts, complete_since = await self._run_history_service.list_scheduled_starts(
+                    window_start
+                )
+                complete_since = complete_since or self._start_time
+                triggered: dict[str, set[datetime]] = {}
+            else:
+                starts, complete_since = [], self._triggered_since
+                triggered = self._triggered
+                self._triggered = {}
+            if complete_since is not None:
+                limits.append(complete_since)
+            since = max(limits)
+
+            # Dieser Tick startet faellige Tasks erst nach dem Bericht.
+            not_before = self._last_check_time or self._start_time
+            starts.extend(
+                (task.target, now)
+                for task in tasks
+                if _is_due(
+                    task.schedule,
+                    now,
+                    WINDOW_SECONDS,
+                    not_before,
+                    include_not_before=self._last_check_time is None,
+                )
+            )
+
+            def compare() -> tuple[NotificationReportScheduledTask, ...]:
+                for target, started_at in starts:
+                    schedule = schedules.get(target)
+                    due = due_time(schedule, started_at) if schedule else None
+                    if due is not None:
+                        triggered.setdefault(target, set()).add(due)
+                return compare_plan(tasks, triggered, since=since, until=window_end)
+
+            scheduled = await asyncio.to_thread(compare)
+        except Exception:  # noqa: BLE001
+            self.logger.exception("Could not compare planned with started runs")
+            return (), None
+        return scheduled, since if since > window_start else None
 
     def _cli_terminal_hook(self) -> TerminalHook:
         """Notification-only Terminal-Hook des CLI-Modus, füttert den Berichts-Puffer."""
@@ -895,6 +983,8 @@ def _report_event_from_records(
     window_end: datetime,
     generated_at: datetime,
     records: list[RunRecord],
+    scheduled: tuple[NotificationReportScheduledTask, ...] = (),
+    scheduled_since: datetime | None = None,
 ) -> NotificationReportEvent:
     status_counts = {status.value: 0 for status in REPORT_STATUSES}
     summaries: list[NotificationReportRunSummary] = []
@@ -908,6 +998,8 @@ def _report_event_from_records(
         generated_at=generated_at,
         status_counts=status_counts,
         runs=tuple(summaries),
+        scheduled=scheduled,
+        scheduled_since=scheduled_since,
     )
 
 

@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from .appdata_schema import connect_appdata_db, parse_appdata_datetime, utc_rfc3339
-from .run_manager import RunKind, RunOrigin, RunRecord, RunStatus
+from .run_manager import RunKind, RunOrigin, RunRecord, RunStatus, format_run_target
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +185,18 @@ class RunHistoryService:
         except Exception:
             logger.exception("Failed to list run history entries for report window")
             return []
+
+    async def list_scheduled_starts(
+        self, since: datetime
+    ) -> tuple[list[tuple[str, datetime]], datetime | None]:
+        """Return target and start time of scheduled runs started at or after ``since``.
+
+        Includes active runs. The second value is the time from which the history
+        is complete: older runs may be pruned or were never recorded. It is None
+        for an empty history. Errors propagate, because an empty result would
+        look like missed runs.
+        """
+        return await asyncio.to_thread(self._list_scheduled_starts_sync, since)
 
     async def mark_active_runs_interrupted(self, *, origins: set[RunOrigin] | None = None) -> int:
         """Mark stale active history rows as terminal after a runtime restart."""
@@ -475,6 +487,52 @@ class RunHistoryService:
         if cursor.rowcount:
             self._prune_sync(conn)
         return max(cursor.rowcount, 0)
+
+    def _list_scheduled_starts_sync(
+        self, since: datetime
+    ) -> tuple[list[tuple[str, datetime]], datetime | None]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT job, task_type, task_name, started_at
+                FROM runs
+                WHERE run_kind = ? AND origin = ? AND started_at >= ?
+                """,
+                (RunKind.JOB_TASK.value, RunOrigin.SCHEDULER.value, utc_rfc3339(since)),
+            ).fetchall()
+            complete_since = self._history_complete_since(conn)
+        starts: list[tuple[str, datetime]] = []
+        for row in rows:
+            started_at = parse_appdata_datetime(row["started_at"])
+            if started_at is not None:
+                target = format_run_target(
+                    RunKind.JOB_TASK, row["job"], row["task_type"], row["task_name"]
+                )
+                starts.append((target, started_at))
+        return starts, complete_since
+
+    def _history_complete_since(self, conn: sqlite3.Connection) -> datetime | None:
+        oldest = conn.execute("SELECT MIN(started_at) AS oldest FROM runs").fetchone()["oldest"]
+        limits = [parse_appdata_datetime(oldest)] if oldest is not None else []
+        if self._retention_days is not None:
+            limits.append(datetime.now(timezone.utc) - timedelta(days=self._retention_days))
+        if self._retention_count is not None:
+            active_statuses = _active_status_values()
+            # Same selection as the count-based pruning: rows protected by artifacts
+            # survive it and say nothing about how far back the others reach.
+            row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS total, MIN(COALESCE(finished_at, started_at)) AS oldest
+                FROM runs
+                WHERE run_kind = ?
+                AND status NOT IN ({_placeholders(active_statuses)})
+                {_artifact_run_protection_clause(conn)}
+                """,
+                (RunKind.JOB_TASK.value, *active_statuses),
+            ).fetchone()
+            if row["total"] >= self._retention_count:
+                limits.append(parse_appdata_datetime(row["oldest"]))
+        return max((limit for limit in limits if limit is not None), default=None)
 
     def _prune_sync(self, conn: sqlite3.Connection) -> None:
         if self._retention_days is None and self._retention_count is None:

@@ -8,6 +8,7 @@ from .events import (
     NotificationEvent,
     NotificationReportEvent,
     NotificationReportRunSummary,
+    NotificationReportScheduledTask,
 )
 
 _STATUS_LABELS = {
@@ -385,6 +386,39 @@ def _report_danger_run_count(event: NotificationReportEvent) -> int:
     return sum(event.status_counts.get(status, 0) for status in _REPORT_DANGER_STATUSES)
 
 
+def _report_missed_tasks(event: NotificationReportEvent) -> list[NotificationReportScheduledTask]:
+    return [task for task in event.scheduled if task.missed > 0]
+
+
+def _report_needs_attention(event: NotificationReportEvent) -> bool:
+    return _report_has_failures(event) or bool(_report_missed_tasks(event))
+
+
+def _missed_label(event: NotificationReportEvent) -> str:
+    missed = sum(task.missed for task in event.scheduled)
+    return f"{missed} missed {'run' if missed == 1 else 'runs'}"
+
+
+def _scheduled_label(event: NotificationReportEvent) -> str:
+    """Return e.g. ``14 planned, 12 started, 2 missed``, empty without planned runs."""
+    if not event.scheduled:
+        return ""
+    planned = sum(task.planned for task in event.scheduled)
+    started = sum(task.started for task in event.scheduled)
+    return f"{planned} planned, {started} started, {planned - started} missed"
+
+
+def _scheduled_since_label(event: NotificationReportEvent) -> str:
+    if not event.scheduled or event.scheduled_since is None:
+        return ""
+    since = _timestamp(event.scheduled_since.astimezone())
+    return f"Planned runs are counted since {since}: last config change or start of run data."
+
+
+def _missed_task_label(task: NotificationReportScheduledTask) -> str:
+    return f"{task.missed} of {task.planned} not started"
+
+
 def _job_severity(runs: list[NotificationReportRunSummary]) -> str:
     statuses = {run.status for run in runs}
     if statuses & _REPORT_DANGER_STATUSES:
@@ -400,11 +434,36 @@ def _grouped_jobs(
     grouped: dict[str, list[NotificationReportRunSummary]] = {}
     for run in event.runs:
         grouped.setdefault(run.job, []).append(run)
+    for task in event.scheduled:
+        grouped.setdefault(task.job, [])
     severity_rank = {"danger": 0, "warn": 1, "ok": 2}
     return sorted(
         grouped.items(),
-        key=lambda item: (severity_rank[_job_severity(item[1])], item[0]),
+        key=lambda item: (severity_rank[_report_job_severity(event, *item)], item[0]),
     )
+
+
+def _report_job_severity(
+    event: NotificationReportEvent, job: str, runs: list[NotificationReportRunSummary]
+) -> str:
+    if any(task.job == job for task in _report_missed_tasks(event)):
+        return "danger"
+    return _job_severity(runs)
+
+
+def _report_job_label(
+    event: NotificationReportEvent, job: str, runs: list[NotificationReportRunSummary]
+) -> str:
+    parts: list[str] = []
+    tasks = [task for task in event.scheduled if task.job == job]
+    if tasks:
+        started = sum(task.started for task in tasks)
+        parts.append(f"{started} of {sum(task.planned for task in tasks)} planned")
+    if runs:
+        manual = sum(1 for run in runs if run.origin == "manual")
+        counts = _job_counts_label(runs)
+        parts.append(f"{counts} ({manual} manual)" if tasks and manual else counts)
+    return ", ".join(parts)
 
 
 def _report_danger_job_count(event: NotificationReportEvent) -> int:
@@ -431,18 +490,20 @@ def _report_issues(event: NotificationReportEvent) -> list[NotificationReportRun
 
 def _report_subtitle(event: NotificationReportEvent) -> str:
     window = f"{_timestamp(event.window_start)} - {_timestamp(event.window_end)}"
+    missed = f", {_missed_label(event)}" if _report_missed_tasks(event) else ""
     if not event.runs:
-        return f"no runs finished ({window})"
+        return f"no runs finished{missed} ({window})"
     if _report_has_failures(event):
         failures = _pluralize(_report_danger_run_count(event), "failure")
         jobs = _pluralize(_report_danger_job_count(event), "job")
-        return f"{failures} across {jobs} ({window})"
+        return f"{failures} across {jobs}{missed} ({window})"
     total_jobs = len({run.job for run in event.runs})
-    return f"{_pluralize(len(event.runs), 'run')} across {_pluralize(total_jobs, 'job')} ({window})"
+    runs = _pluralize(len(event.runs), "run")
+    return f"{runs} across {_pluralize(total_jobs, 'job')}{missed} ({window})"
 
 
 def _report_verdict(event: NotificationReportEvent) -> str:
-    return "Needs attention" if _report_has_failures(event) else "All clear"
+    return "Needs attention" if _report_needs_attention(event) else "All clear"
 
 
 def format_report_subject(event: NotificationReportEvent) -> str:
@@ -452,10 +513,14 @@ def format_report_subject(event: NotificationReportEvent) -> str:
 def format_report_push_title(event: NotificationReportEvent) -> str:
     hours = round((event.window_end - event.window_start).total_seconds() / 3600)
     span = f"{hours}h" if hours > 0 else "report"
-    if not _report_has_failures(event):
+    if not _report_needs_attention(event):
         return f"All clear ({span} report)"
-    failures = _pluralize(_report_danger_run_count(event), "failure")
-    return f"Needs attention: {failures} ({span} report)"
+    problems: list[str] = []
+    if _report_has_failures(event):
+        problems.append(_pluralize(_report_danger_run_count(event), "failure"))
+    if _report_missed_tasks(event):
+        problems.append(_missed_label(event))
+    return f"Needs attention: {', '.join(problems)} ({span} report)"
 
 
 def _issue_text_line(run: NotificationReportRunSummary, now: datetime) -> str:
@@ -475,17 +540,30 @@ def format_report_text_body(event: NotificationReportEvent) -> str:
         f"Dockkeep - Run report: {_report_verdict(event)}",
         _report_subtitle(event),
     ]
+    if event.scheduled:
+        lines.append(f"Scheduled: {_scheduled_label(event)}")
+    if since_label := _scheduled_since_label(event):
+        lines.append(since_label)
 
     jobs = _grouped_jobs(event)
     if jobs:
         visible_jobs = jobs[:_REPORT_JOB_LIMIT]
         lines.extend(["", "Jobs", "----"])
         for job, runs in visible_jobs:
-            tag = "[ok]" if _job_severity(runs) == "ok" else "[!]"
-            lines.append(f"{tag:<4} {job:<14} {_job_counts_label(runs)}")
+            tag = "[ok]" if _report_job_severity(event, job, runs) == "ok" else "[!]"
+            lines.append(f"{tag:<4} {job:<14} {_report_job_label(event, job, runs)}")
         hidden_jobs = len(jobs) - len(visible_jobs)
         if hidden_jobs > 0:
             lines.append(f"... {hidden_jobs} more job(s) omitted.")
+
+    missed = _report_missed_tasks(event)
+    if missed:
+        lines.extend(["", "Missed", "------"])
+        lines.extend(
+            f"- {task.target} | {_missed_task_label(task)}" for task in missed[:_REPORT_RUN_LIMIT]
+        )
+        if len(missed) > _REPORT_RUN_LIMIT:
+            lines.append(f"... {len(missed) - _REPORT_RUN_LIMIT} more task(s) omitted.")
 
     issues = _report_issues(event)
     if issues:
@@ -515,14 +593,17 @@ def _section_label_html(label: str) -> str:
     )
 
 
-def _job_row_html(job: str, runs: list[NotificationReportRunSummary]) -> str:
-    colors = _SEVERITY_STYLES[_job_severity(runs)]
+def _job_row_html(
+    event: NotificationReportEvent, job: str, runs: list[NotificationReportRunSummary]
+) -> str:
+    colors = _SEVERITY_STYLES[_report_job_severity(event, job, runs)]
     return (
         '<div style="display:flex;align-items:center;gap:10px;font-size:13px;">'
         '<span style="flex:0 0 auto;padding:3px 9px;border-radius:6px;font-weight:600;'
         "font-size:12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;"
         f'background:{colors["bg"]};color:{colors["fg"]};">{escape(job)}</span>'
-        f'<span style="margin-left:auto;color:#64748b;">{escape(_job_counts_label(runs))}</span>'
+        '<span style="margin-left:auto;color:#64748b;">'
+        f"{escape(_report_job_label(event, job, runs))}</span>"
         "</div>"
     )
 
@@ -532,7 +613,7 @@ def _report_jobs_html(event: NotificationReportEvent) -> str:
     if not jobs:
         return ""
     visible_jobs = jobs[:_REPORT_JOB_LIMIT]
-    rows = "\n".join(_job_row_html(job, runs) for job, runs in visible_jobs)
+    rows = "\n".join(_job_row_html(event, job, runs) for job, runs in visible_jobs)
     hidden_jobs = len(jobs) - len(visible_jobs)
     if hidden_jobs > 0:
         rows += (
@@ -542,6 +623,47 @@ def _report_jobs_html(event: NotificationReportEvent) -> str:
     return (
         _section_label_html("Jobs")
         + f'<div style="padding:0 20px;display:flex;flex-direction:column;gap:6px;">{rows}</div>'
+    )
+
+
+def _report_missed_html(event: NotificationReportEvent) -> str:
+    missed = _report_missed_tasks(event)
+    if not missed:
+        return ""
+    colors = _SEVERITY_STYLES["danger"]
+    rows = "\n".join(
+        '<div style="padding:12px 14px;border-radius:9px;font-size:13px;'
+        f'background:{colors["bg"]};">'
+        '<span style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;'
+        f'font-size:12.5px;color:#0f172a;">{escape(task.target)}</span> '
+        f'<span style="color:{colors["fg"]};">{escape(_missed_task_label(task))}</span></div>'
+        for task in missed[:_REPORT_RUN_LIMIT]
+    )
+    if len(missed) > _REPORT_RUN_LIMIT:
+        rows += (
+            '\n<div style="font-size:12px;color:#64748b;">'
+            f"... {len(missed) - _REPORT_RUN_LIMIT} more task(s) omitted.</div>"
+        )
+    return (
+        _section_label_html("Missed")
+        + '<div style="padding:0 20px 4px;display:flex;flex-direction:column;gap:10px;">'
+        f"{rows}</div>"
+    )
+
+
+def _report_scheduled_html(event: NotificationReportEvent) -> str:
+    if not event.scheduled:
+        return ""
+    since_label = _scheduled_since_label(event)
+    since_html = (
+        f'<div style="font-size:12px;color:#64748b;margin-top:3px;">{escape(since_label)}</div>'
+        if since_label
+        else ""
+    )
+    return (
+        _section_label_html("Scheduled runs")
+        + '<div style="padding:0 20px 4px;font-size:13px;color:#0f172a;">'
+        f"{escape(_scheduled_label(event))}{since_html}</div>"
     )
 
 
@@ -593,8 +715,13 @@ def _report_issues_html(event: NotificationReportEvent) -> str:
 
 def format_report_html_body(event: NotificationReportEvent) -> str:
     verdict = _report_verdict(event)
-    verdict_color = _SEVERITY_HEADLINE_COLORS["danger" if _report_has_failures(event) else "ok"]
-    body_html = _report_jobs_html(event) + _report_issues_html(event)
+    verdict_color = _SEVERITY_HEADLINE_COLORS["danger" if _report_needs_attention(event) else "ok"]
+    body_html = (
+        _report_scheduled_html(event)
+        + _report_jobs_html(event)
+        + _report_missed_html(event)
+        + _report_issues_html(event)
+    )
     if not body_html:
         body_html = (
             '<div style="padding:16px 20px 20px;font-size:13px;color:#334155;">'
@@ -664,10 +791,28 @@ def format_report_push_html_message(event: NotificationReportEvent) -> str:
         f"<b>Window:</b> {window}",
         f"<b>Runs:</b> {escape(_status_counts_push_label(event))}",
     ]
+    if event.scheduled:
+        parts.append(f"<b>Scheduled:</b> {escape(_scheduled_label(event))}")
+
+    # Shares the entry limit with the issues, so the message stays within the
+    # provider limit.
+    missed = _report_missed_tasks(event)
+    visible_missed = missed[: max(1, _REPORT_PUSH_HTML_ISSUE_LIMIT - len(_report_issues(event)))]
+    missed_color = _push_severity_color("danger")
+    for task in visible_missed:
+        parts.extend(
+            [
+                "",
+                f'<font color="{missed_color}"><b>Missed:</b></font> {_missed_task_label(task)}',
+                _escape_truncated(task.target, _PUSH_HTML_TARGET_LIMIT),
+            ]
+        )
+    if len(missed) > len(visible_missed):
+        parts.append(f"<i>... {len(missed) - len(visible_missed)} more task(s) omitted.</i>")
 
     issues = _report_issues(event)
     if issues:
-        visible_issues = issues[:_REPORT_PUSH_HTML_ISSUE_LIMIT]
+        visible_issues = issues[: _REPORT_PUSH_HTML_ISSUE_LIMIT - len(visible_missed)]
         parts.append("")
         for index, run in enumerate(visible_issues):
             severity = "danger" if run.status in _REPORT_DANGER_STATUSES else "warn"
@@ -686,7 +831,7 @@ def format_report_push_html_message(event: NotificationReportEvent) -> str:
         parts.extend(
             ["", f'<font color="{heartbeat_color}"><b>Heartbeat:</b></font> scheduler is alive.']
         )
-    else:
+    elif not missed:
         # Reached only when every run in the window was a success: any other
         # terminal status would have produced an issue entry above.
         parts.insert(0, f'<font color="{_push_severity_color("ok")}"><b>All clear</b></font>')

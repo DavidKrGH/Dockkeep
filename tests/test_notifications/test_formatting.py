@@ -8,6 +8,7 @@ from src.notifications.events import (
     NotificationEvent,
     NotificationReportEvent,
     NotificationReportRunSummary,
+    NotificationReportScheduledTask,
 )
 from src.notifications.formatting import (
     _PUSH_HTML_HARD_LIMIT,
@@ -89,6 +90,8 @@ def _check_push_html_budget() -> None:
 def _report_event(
     runs: tuple[NotificationReportRunSummary, ...] | None = None,
     status_counts: dict[str, int] | None = None,
+    scheduled: tuple[NotificationReportScheduledTask, ...] = (),
+    scheduled_since: datetime | None = None,
 ) -> NotificationReportEvent:
     report_runs = runs if runs is not None else (_report_run(),)
     return NotificationReportEvent(
@@ -97,6 +100,8 @@ def _report_event(
         generated_at=datetime(2024, 1, 15, 3, 0, 5),
         status_counts=status_counts or {"success": len(report_runs)},
         runs=report_runs,
+        scheduled=scheduled,
+        scheduled_since=scheduled_since,
     )
 
 
@@ -507,6 +512,57 @@ class TestFormatReport:
         )
 
         assert len(msg) <= _PUSH_HTML_HARD_LIMIT
+
+    def test_missed_runs_need_attention_in_every_format(self) -> None:
+        event = _report_event(
+            scheduled=(
+                NotificationReportScheduledTask("homeserver", "homeserver.backup.<a>", 7, 5),
+                NotificationReportScheduledTask("silent", "silent.rclone.off", 1, 0),
+                NotificationReportScheduledTask("fine", "fine.backup.local", 7, 7),
+            )
+        )
+        text = format_report_text_body(event)
+        html = format_report_html_body(event)
+        push = format_report_push_html_message(event)
+
+        assert "Needs attention" in format_report_subject(event)
+        assert "3 missed runs" in format_report_subject(event)
+        assert format_report_push_title(event) == "Needs attention: 3 missed runs (1h report)"
+        assert "Scheduled: 15 planned, 12 started, 3 missed" in text
+        assert "- homeserver.backup.<a> | 2 of 7 not started" in text
+        assert "[!]  silent         0 of 1 planned" in text
+        assert "[ok] fine           7 of 7 planned" in text
+        for message in (html, push):
+            assert "15 planned, 12 started, 3 missed" in message
+            assert "homeserver.backup.&lt;a&gt;" in message
+            assert "2 of 7 not started" in message
+        assert "All clear" not in push
+
+    def test_complete_schedule_stays_all_clear(self) -> None:
+        event = _report_event(
+            scheduled=(NotificationReportScheduledTask("j", "j.backup.a", 1, 1),),
+            scheduled_since=datetime(2024, 1, 15, 2, 30, 0),
+        )
+        assert "All clear" in format_report_subject(event)
+        assert "<b>All clear</b>" in format_report_push_html_message(event)
+        assert "Missed" not in format_report_text_body(event)
+        assert "counted since 2024-01-15 02:30:00" in format_report_text_body(event)
+        assert "counted since 2024-01-15 02:30:00" in format_report_html_body(event)
+
+    def test_push_with_issues_and_missed_runs_stays_below_limit(self) -> None:
+        runs = tuple(
+            _report_run(target='"' * 500, status="failed", error='"' * 500) for _ in range(6)
+        )
+        scheduled = tuple(
+            NotificationReportScheduledTask("j", '"' * 500, 43200, 0) for _ in range(6)
+        )
+        statuses = formatting.REPORT_TERMINAL_STATUSES
+        msg = format_report_push_html_message(
+            _report_event(runs=runs, status_counts={s: 1000 for s in statuses}, scheduled=scheduled)
+        )
+        assert len(msg) <= _PUSH_HTML_HARD_LIMIT
+        assert "5 more task(s) omitted" in msg
+        assert "5 more issue(s) omitted" in msg
 
 
 def escape_prefix(value: str) -> str:

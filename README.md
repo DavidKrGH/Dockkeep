@@ -814,6 +814,15 @@ so it exists in both modes but not for bare `docker exec ... dk run` usage. Empt
 windows are still sent as a heartbeat, so a silent channel is recognizable as a
 problem instead of being mistaken for "nothing went wrong".
 
+It also compares the schedules with the scheduled runs that were started, for
+example `14 planned, 12 started, 2 missed`, and names the tasks with missed runs.
+A missed run, such as one that was due while the container was off, turns the
+report from *All clear* into *Needs attention*. Skipped runs were started and do
+not count as missed; manual runs never make up for a missed one. Planned runs are
+counted since the last configuration change if that lies within the interval, and
+in CLI mode since the scheduler started. If the scheduler is not running when the
+report is due, that report is not sent.
+
 Forgetting `report` in an `events` list is the classic mistake: the report is
 assembled on schedule and delivered nowhere. Dockkeep warns at config load
 whenever a trigger is enabled but no active channel carries that kind of event.
