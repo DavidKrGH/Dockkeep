@@ -39,21 +39,22 @@
     </div>
     <form method="post"
           action="{{ location.read_url }}"
-          class="panel-body grid gap-3"
+          class="credential-panel"
           hx-post="{{ location.read_url }}"
           hx-target="find .location-read-result"
           hx-swap="innerHTML"
           hx-disabled-elt="find button[type=submit]">
-      {{ location_users(location.users) }}
-      <p class="font-mono text-xs break-all">{{ location.repository }}</p>
-      {{ credential_field(location.credential_field) }}
-      <div class="location-read-result"></div>
-      <div class="form-actions justify-start">
-        <button type="submit" class="btn btn-primary btn-sm">
-          <span class="htmx-hide-on-request">Read location</span>
-          <span class="htmx-indicator">Reading...</span>
-        </button>
+      <div class="credential-panel-info">
+        {{ location_users(location.users) }}
+        <span class="font-mono text-xs break-all">{{ location.repository }}</span>
       </div>
+      {% call credential_field(location.credential_field) %}
+      <button type="submit" class="btn btn-primary btn-sm">
+        <span class="htmx-hide-on-request">Read location</span>
+        <span class="htmx-indicator">Reading...</span>
+      </button>
+      {% endcall %}
+      <div class="location-read-result"></div>
     </form>
   </section>
   {% endfor %}

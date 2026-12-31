@@ -46,14 +46,14 @@
    das Feld zeigt dann nur seine Herkunft. autocomplete="off", weil ein vom Browser
    ausgefuelltes Feld als geaendert gaelte. #}
 {% macro credential_field(field, reset_url=none) %}
-<fieldset class="credential-field" data-credential-scope>
-  <legend class="form-label">
-    Password
-    {{ help_link("location-passwords", "Help: password of a location") }}
-  </legend>
+<div class="credential-field" role="group" aria-label="Password" data-credential-scope>
   <input type="hidden" name="credential_initial_mode" value="{{ field.mode }}">
   <input type="hidden" name="credential_initial_value" value="{{ field.value }}">
   <div class="credential-field-row">
+    <span class="credential-field-label">
+      Password
+      {{ help_link("location-passwords", "Help: password of a location") }}
+    </span>
     <select name="credential_mode" data-credential-mode class="form-control" aria-label="Password type" autocomplete="off">
       <option value="password_env"{% if field.mode == "password_env" %} selected{% endif %}>Environment variable</option>
       <option value="password_file"{% if field.mode == "password_file" %} selected{% endif %}>Password file</option>
@@ -71,26 +71,27 @@
       <input type="password" name="credential_password" class="form-control" aria-label="Password"
              placeholder="{{ 'Taken from the job' if field.origin and field.mode == 'password' else 'Repository password' }}" autocomplete="new-password">
     </div>
+    {% if caller is defined %}{{ caller() }}{% endif %}
   </div>
   {% if field.hint %}
   <p class="form-help form-help-warning">{{ field.hint }}</p>
   {% endif %}
-  {% if field.origin %}
+  {% if field.origin or (field.can_reset and reset_url) %}
   <p class="form-help">
+    {% if field.origin %}
     {% if field.from_job %}From {{ field.origin }}.{% else %}Set for this location.{% endif %}
     Change it to use only your entry.
+    {% endif %}
+    {% if field.can_reset and reset_url %}
+    <button type="button"
+            hx-post="{{ reset_url }}"
+            hx-params="none"
+            hx-swap="none"
+            class="text-link">Reset to the job's password</button>
+    {% endif %}
   </p>
   {% endif %}
-  {% if field.can_reset and reset_url %}
-  <button type="button"
-          hx-post="{{ reset_url }}"
-          hx-params="none"
-          hx-swap="none"
-          class="btn btn-ghost btn-sm">
-    Reset to the job's password
-  </button>
-  {% endif %}
-</fieldset>
+</div>
 {% endmacro %}
 
 {% macro location_users(users) %}

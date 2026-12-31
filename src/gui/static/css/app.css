@@ -1438,26 +1438,46 @@ textarea.form-control {
 
 .dark .form-help-warning { color: #fcd34d; }
 
-.credential-field {
+.credential-panel {
   display: grid;
-  gap: 0.375rem;
-  justify-items: start;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  gap: .5rem;
+  padding: .625rem .75rem;
 }
 
+.credential-panel-info,
 .credential-field-row {
-  display: grid;
-  grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr);
-  gap: 0.5rem;
-  width: 100%;
-  max-width: 44rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
 }
+
+.credential-panel-note {
+  color: var(--text-soft);
+  font-size: .75rem;
+}
+
+.credential-field { min-width: 0; }
+.credential-field .form-help { margin-bottom: 0; }
+
+.credential-field-label {
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.credential-field-row .form-control {
+  min-height: 2rem;
+  padding: .25rem .5rem;
+  font-size: .75rem;
+}
+
+.credential-field-row select.form-control { width: auto; }
+.credential-field-row [data-cred] { flex: 0 1 16rem; min-width: 0; }
+.credential-field-row .htmx-indicator { display: none; }
+.htmx-request .credential-field-row .htmx-indicator { display: inline; }
 
 @media (max-width: 640px) {
-  .credential-field-row { grid-template-columns: minmax(0, 1fr); }
+  .credential-field-row [data-cred] { flex-basis: 100%; }
 }
 
 .merge-result:empty, .location-read-result:empty { display: none; }
