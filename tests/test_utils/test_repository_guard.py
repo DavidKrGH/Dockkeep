@@ -75,11 +75,13 @@ def is_safe(
     *,
     target: str = TARGET,
     env: dict[str, str] | None = None,
+    sync_delete: bool = True,
 ) -> bool:
     return asyncio.run(
         repository_guard.async_target_is_safe(
             str(source),
             target,
+            sync_delete=sync_delete,
             restic_env=env,
             timeout=5,
             log=logging.getLogger("test"),
@@ -183,6 +185,24 @@ def test_unreadable_target_config_is_refused(commands: FakeCommands, repo: Path)
 def test_ordinary_source_is_not_probed(commands: FakeCommands, plain: Path, source: str) -> None:
     assert is_safe(plain if source == "plain" else "other:path")
     assert commands.calls == []
+
+
+@pytest.mark.parametrize("missing", ["config", "keys", "everything"])
+def test_deleting_sync_needs_the_repository_a_backup_of_the_job_writes(
+    commands: FakeCommands, repo: Path, missing: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    if missing in ("config", "everything"):
+        (repo / "config").unlink()
+    if missing in ("keys", "everything"):
+        (repo / "keys").rmdir()
+    (repo / ".DS_Store").touch()
+    assert not is_safe(repo, env=ENV)
+    assert "no complete repository" in caplog.text
+    assert commands.calls == []
+
+
+def test_copy_runs_without_the_expected_repository(commands: FakeCommands, plain: Path) -> None:
+    assert is_safe(plain, env=ENV, sync_delete=False)
 
 
 @pytest.mark.parametrize(

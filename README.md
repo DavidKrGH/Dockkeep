@@ -732,14 +732,21 @@ repository, Dockkeep checks the target before every copy or sync. The task fails
 without changing anything if the target holds a different Restic repository or
 cannot be checked. Otherwise it runs as usual: with `sync_delete = true`,
 everything at the target that is not in the source is deleted. Tasks whose
-source is not a Restic repository are not checked. The check covers a repository
+source holds ordinary files are not checked.
+
+A deleting sync also refuses to start when a backup **in the same job** uses the
+source directory as its `repository`, but no complete repository is there. That
+happens when a volume is not mounted or the repository is damaged, and the sync
+would delete your good copy. Dockkeep never looks at other jobs for this, so keep
+the backup and the Rclone task that mirrors its repository in the same job.
+
+The check covers a repository
 that is itself the source or target directory, not repositories nested deeper
-inside it. It uses `rclone.conf` and the `RCLONE_*`
-environment, but not a task's extra arguments.
+inside it. It uses `rclone.conf` and the `RCLONE_*` environment, but not a task's
+extra arguments.
 
 After a repository format upgrade, Dockkeep needs the password to recognise the
-repository. It only uses the password of a backup in the same job, so keep the
-Rclone task in the job that writes the repository.
+repository. It only uses the password of a backup in the same job.
 
 To start over with a new repository on purpose, give the task a new target, or
 empty the old one yourself.
@@ -1199,6 +1206,7 @@ history, this container — is convenience.
 | Runs happen an hour off | `TZ` is not set to your zone; schedules follow container local time. |
 | Run ended as *skipped* or *lock error* | Another run holds the same repository or Rclone endpoint. Scheduled runs report *skipped*, manual ones *lock error*. Stagger the schedules or merge them into one workflow. |
 | Restic reports the repository is locked | A previous process died. `dk shell <job>.backup.<name>` then `restic unlock`. |
+| "there is no complete repository at that path" | A backup in this job writes its repository to the Rclone source, but none is there. Check that the volume is mounted and the repository is not damaged. The target was not changed and may be your only good copy. |
 | "contains a different Restic repository" | The source repository was re-created, or the task points at the wrong target. Do not clear the target before you know which one is right: it may be your only good copy. See [Rclone remotes](#rclone-remotes). |
 | "could not confirm that … are the same Restic repository" | The target could not be read, or the `config` files differ and the job has no password to compare the repositories, for example after a format upgrade. See [Rclone remotes](#rclone-remotes). |
 | Config change appears to do nothing | The save was rejected: the last valid configuration stays active. Check the error in the editor or run `dk config validate`. |

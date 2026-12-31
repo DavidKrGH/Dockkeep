@@ -268,7 +268,8 @@
       <div>
         <dt>Repository guard</dt>
         <dd>If the source is a Restic repository, a different Restic repository at the target is never
-          overwritten: the run fails and nothing changes. Everything else works as usual, so a deleting sync
+          overwritten: the run fails and nothing changes. A deleting sync also fails when a backup in the same job
+          uses the source as its repository, but no complete repository is there. Everything else works as usual, so a deleting sync
           removes all other files that are not in the source. To start over on purpose, use a new target or empty the old one yourself.</dd>
       </div>
       <div>

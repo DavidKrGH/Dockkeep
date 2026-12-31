@@ -9,6 +9,10 @@ Restic writes the ``config`` file once, when a repository is created, and
 Rclone copies it byte for byte. Identical files therefore prove that both sides
 are the same repository, without needing a password. The file is only rewritten
 by a repository format upgrade; in that case the repository IDs are compared.
+
+A deleting sync is also refused when a backup of the same job writes its
+repository to the source, but no repository is there. The volume is then not
+mounted or the repository is damaged, and the sync would delete the good copy.
 """
 
 import json
@@ -39,17 +43,21 @@ async def async_target_is_safe(
     source: str,
     target: str,
     *,
+    sync_delete: bool,
     restic_env: dict[str, str] | None,
     timeout: int | None,
     log: logging.Logger,
 ) -> bool:
-    """Check that a Restic repository is not mirrored over a different one.
+    """Check that an Rclone task does not replace the good copy of a repository.
 
     Args:
         source: Rclone source, usually a local directory.
         target: Rclone target in ``remote:path`` form.
-        restic_env: Environment with the repository password, if known. Only
-            used when the ``config`` files differ.
+        sync_delete: Whether the task deletes extra files at the target.
+        restic_env: Environment with the repository password if a backup of the
+            same job writes to the source, else None. A source that such a
+            backup writes to is expected to be a repository. The password is
+            only used when the ``config`` files differ.
         timeout: Optional timeout in seconds for each probe command.
         log: Logger for the reason of a refusal.
 
@@ -64,6 +72,16 @@ async def async_target_is_safe(
         return False
 
     if not source_is_repository:
+        if sync_delete and restic_env is not None:
+            log.error(
+                "Refusing rclone sync_delete: a backup of this job writes its Restic "
+                "repository to %s, but there is no complete repository at that path. "
+                "Nothing was changed at the target %s. Check that the volume is mounted "
+                "and the repository is not damaged. The target may be your only good copy.",
+                source,
+                target,
+            )
+            return False
         return True
 
     try:

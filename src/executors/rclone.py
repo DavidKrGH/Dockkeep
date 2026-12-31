@@ -13,7 +13,8 @@ class RcloneExecutor(BaseExecutor):
 
     ``sync_delete=True`` uses destructive ``rclone sync`` and is guarded by a
     local-source readability/non-empty check before process startup. A Restic
-    repository is never mirrored over a different one.
+    repository is never mirrored over a different one, and a deleting sync needs
+    a repository at the source if a backup of the same job writes one there.
     """
 
     def __init__(
@@ -30,7 +31,7 @@ class RcloneExecutor(BaseExecutor):
             dry_run: Wenn True, wird --dry-run an rclone übergeben.
             timeout: Timeout in Sekunden für den rclone-Subprozess. None = kein Timeout.
             restic_env: Umgebung mit dem Passwort des Quell-Repositories, falls
-                die Quelle ein bekanntes Restic-Repository ist.
+                ein Backup desselben Jobs in die Quelle schreibt, sonst None.
         """
         super().__init__(job_name, dry_run=dry_run, timeout=timeout)
         self._restic_env = restic_env
@@ -57,6 +58,7 @@ class RcloneExecutor(BaseExecutor):
         if not await async_target_is_safe(
             config.source,
             config.target,
+            sync_delete=bool(config.sync_delete),
             restic_env=self._restic_env,
             timeout=self._timeout,
             log=self.logger,
