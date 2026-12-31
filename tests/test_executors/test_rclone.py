@@ -365,3 +365,33 @@ def test_build_command_extra_args_preserve_quoted_value() -> None:
     assert "--metadata-set" in cmd
     assert "backup name=Server Backup" in cmd
     assert '"backup name=Server Backup"' not in cmd
+
+
+@pytest.mark.parametrize("sync_delete", [True, False])
+def test_execute_stops_when_target_is_not_safe(
+    tmp_path: Path, mocker: MockerFixture, sync_delete: bool
+) -> None:
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    config = ResolvedRcloneSyncTaskConfig(
+        source=str(tmp_path), target="nas:repo", sync_delete=sync_delete
+    )
+    env = {"RESTIC_PASSWORD": "secret"}
+    executor = RcloneExecutor("test-job", timeout=7, restic_env=env)
+    mocker.patch(
+        "src.executors.rclone.async_check_remote", new_callable=AsyncMock, return_value=True
+    )
+    guard = mocker.patch(
+        "src.executors.rclone.async_target_is_safe", new_callable=AsyncMock, return_value=False
+    )
+    run = mocker.patch.object(executor, "run_subprocess", new_callable=AsyncMock)
+
+    assert execute(executor, config) is False
+    run.assert_not_called()
+    guard.assert_awaited_once_with(
+        str(tmp_path),
+        "nas:repo",
+        sync_delete=sync_delete,
+        restic_env=env,
+        timeout=7,
+        log=executor.logger,
+    )
