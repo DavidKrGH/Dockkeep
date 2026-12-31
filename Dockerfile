@@ -5,7 +5,7 @@ FROM restic/restic:0.20.0@sha256:93999df80d4ac6cb148e82d2ef1fe6a81996f17ff535e77
 FROM rclone/rclone:v1.76-stable@sha256:3aa7c6214defdab852267b6642409185c43a196fba3b2b869c7e5e105bad46c2 AS rclone-bin
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv-bin
 
-FROM python:3.12-bookworm@sha256:3cd9086bdb30f7c9bc08a3fa621d9842e0d3f6f9291aeb4677e0547817c10b12
+FROM python:3.15-bookworm@sha256:589def1896e0bb0f4d73278a020391b4f91c16cccc3736631f6ab53a3d6c5acc
 
 COPY --from=restic-bin /usr/bin/restic /usr/local/bin/restic
 COPY --from=rclone-bin /usr/local/bin/rclone /usr/local/libexec/rclone
