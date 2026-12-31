@@ -1,5 +1,5 @@
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -554,6 +554,43 @@ def test_continue_on_error_does_not_swallow_cancellation(engine: WorkflowEngine)
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(engine.execute_workflow("uploads", workflow))
     execute_step.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("step", "backend"), [("backup.local", "restic"), ("rclone.offsite", "rclone")]
+)
+@pytest.mark.parametrize("pre_hooks_ok", [False, True])
+def test_only_a_failed_task_pre_hook_is_recorded_as_failed_step(
+    job_config: ResolvedJobConfig, step: str, backend: str, pre_hooks_ok: bool
+) -> None:
+    started = AsyncMock(return_value="step-id")
+    finished = AsyncMock()
+    engine = WorkflowEngine(
+        "test-job", job_config, on_step_started=started, on_step_finished=finished
+    )
+
+    async def run_hooks(_: list[str], context: str, *, timeout: int | None) -> bool:
+        del timeout
+        return pre_hooks_ok or not context.endswith(" pre")
+
+    with (
+        patch.object(engine, "_run_hooks", side_effect=run_hooks),
+        patch("src.core.workflow.BackupExecutor") as backup_cls,
+        patch("src.core.workflow.RcloneExecutor") as rclone_cls,
+    ):
+        for executor_cls in (backup_cls, rclone_cls):
+            executor_cls.return_value.execute = AsyncMock(return_value=False)
+        assert asyncio.run(engine.execute_step(step)) is False
+
+    recorded = [call.args[0] for call in started.await_args_list]
+    if pre_hooks_ok:
+        assert f"{step}.pre_hooks" not in recorded
+        return
+    task_type, task_name = step.split(".")
+    started.assert_awaited_once_with(f"{step}.pre_hooks", backend, task_type, task_name, ANY)
+    finished.assert_awaited_once_with(
+        "step-id", f"{step}.pre_hooks", False, "Pre-hook failed, the task was not started", False
+    )
 
 
 def test_execute_workflow_single_step(engine: WorkflowEngine) -> None:

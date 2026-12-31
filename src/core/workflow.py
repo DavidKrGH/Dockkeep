@@ -218,6 +218,9 @@ class WorkflowEngine:
         if not await self._run_hooks(
             backup.hooks.pre_hooks, f"backup '{backup_name}' pre", timeout=hook_t
         ):
+            await self._record_pre_hook_failure(
+                "backup", backup_name, backend="restic", effective_task_config=backup
+            )
             await self._run_hooks(
                 backup.hooks.on_error_hooks, f"backup '{backup_name}' on_error", timeout=hook_t
             )
@@ -339,6 +342,9 @@ class WorkflowEngine:
         if not await self._run_hooks(
             task.hooks.pre_hooks, f"rclone '{rclone_name}' pre", timeout=hook_t
         ):
+            await self._record_pre_hook_failure(
+                "rclone", rclone_name, backend="rclone", effective_task_config=task
+            )
             await self._run_hooks(
                 task.hooks.on_error_hooks, f"rclone '{rclone_name}' on_error", timeout=hook_t
             )
@@ -372,6 +378,20 @@ class WorkflowEngine:
             )
 
         return True
+
+    async def _record_pre_hook_failure(
+        self, task_type: str, task_name: str, *, backend: str, effective_task_config: object
+    ) -> None:
+        """Trägt einen Task, den sein pre_hook verhindert hat, als Fehler in die Historie ein."""
+        if self._on_step_started is None or self._on_step_finished is None:
+            return
+        step = f"{task_type}.{task_name}.pre_hooks"
+        run_step_id = await self._on_step_started(
+            step, backend, task_type, task_name, effective_task_config
+        )
+        await self._on_step_finished(
+            run_step_id, step, False, "Pre-hook failed, the task was not started", False
+        )
 
     async def _run_tracked_step(
         self,
