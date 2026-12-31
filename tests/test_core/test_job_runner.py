@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from src.core.job_runner import BackupRunStatsContext, JobRunner, UnexpectedRunError
+from src.core.job_runner import BackupRunStatsContext, JobRunner, RunFailedError, UnexpectedRunError
 from src.core.locking import (
     JobAlreadyRunningError,
     ResourceLockManager,
@@ -538,6 +538,8 @@ def test_job_pre_hook_failure_runs_job_on_error_hooks(
     assert result is False
     operation.assert_not_called()
     assert phases == ["pre", "on_error"]
+    with pytest.raises(RunFailedError, match="Job pre-hook failed"):
+        runner.raise_for_failure_reason()
 
 
 def test_step_error_text_matching_cancelled_is_historized_as_failed(

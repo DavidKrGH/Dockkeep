@@ -486,14 +486,18 @@ def cmd_run_job(args: argparse.Namespace, config_path: Path) -> int:
             lock_retry_delay=config.global_.lock_retry_delay,
         )
         if is_workflow:
-            return await runner.run_workflow(parsed.name)
-        if is_backup:
-            return await runner.run_backup(parsed.name)
-        if is_rclone:
-            return await runner.run_step(f"rclone.{parsed.name}")
-        if is_backup_substep:
-            return await runner.run_step(f"backup.{parsed.name}.{parsed.substep}")
-        raise AssertionError(f"Unhandled task kind: {parsed.kind!r}")
+            success = await runner.run_workflow(parsed.name)
+        elif is_backup:
+            success = await runner.run_backup(parsed.name)
+        elif is_rclone:
+            success = await runner.run_step(f"rclone.{parsed.name}")
+        elif is_backup_substep:
+            success = await runner.run_step(f"backup.{parsed.name}.{parsed.substep}")
+        else:
+            raise AssertionError(f"Unhandled task kind: {parsed.kind!r}")
+        if not success:
+            runner.raise_for_failure_reason()
+        return success
 
     async def _run_foreground() -> int:
         manager = RunManager(on_terminal=terminal_notification_only_hook())

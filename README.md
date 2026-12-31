@@ -773,8 +773,10 @@ Two independent things decide what reaches you.
 **What is raised** — the `notify_on_success`, `notify_on_error`, and
 `notify_on_skipped` triggers, inherited `global → job → backup/workflow/rclone
 task`. `notify_on_error` covers every failing outcome (failed, lock error, config
-error, unexpected error); the message still names the concrete status. Cancelled
-runs never notify.
+error, unexpected error); the message still names the concrete status. For a
+failed workflow it also lists the failed steps, for example
+`2 of 5 steps failed: rclone.a, rclone.c`. The cause itself is in the log.
+Cancelled runs never notify.
 
 **Which channel carries it** — the optional `events` list on each provider,
 containing any of `success`, `error`, `skipped`, `report`. Omit it and the
@@ -1256,7 +1258,8 @@ command and the backend's own output; `/logs/_system/` has everything else
 - **No agents on other hosts.** Dockkeep backs up what is mounted into its
   container. Remote sources are Rclone's or a hook's job.
 - **No retries of failed steps.** A failed workflow step stops the workflow, or is
-  passed over with `continue_on_error`. The next schedule is the retry; notifications tell you it happened.
+  passed over with `continue_on_error`. The next schedule is the retry;
+  notifications tell you it happened.
 - **No custom backup format or database of your files.** Restic owns the data,
   Dockkeep owns the automation.
 - **No replacement for `restic` and `rclone`.** Deep maintenance stays with the

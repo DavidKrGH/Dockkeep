@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from src.core.job_runner import RunFailedError
 from src.core.locking import JobAlreadyRunningError
 from src.services.errors import ConfigServiceError, NotFoundServiceError, ServiceError
 from src.services.run_manager import RunKind, RunManager, RunOrigin, RunRecord, RunStatus
@@ -115,6 +116,23 @@ def test_run_manager_records_bool_result_and_releases_task_reference(
         assert record.display_target == "demo.backup.local"
         assert record.started_at is not None
         assert record.finished_at is not None
+        await _wait_for_lifecycle_cleanup(manager)
+
+    asyncio.run(scenario())
+
+
+def test_run_manager_records_reason_of_failed_run() -> None:
+    async def scenario() -> None:
+        manager = RunManager()
+
+        async def operation(_: Callable[[], None]) -> bool:
+            raise RunFailedError("1 of 2 steps failed: rclone.a")
+
+        record = await _start_job_task(manager, RunOrigin.MANUAL, "local", operation)
+        await _wait_for_terminal(manager, record.run_id)
+
+        assert record.status == RunStatus.FAILED
+        assert record.error == "1 of 2 steps failed: rclone.a"
         await _wait_for_lifecycle_cleanup(manager)
 
     asyncio.run(scenario())

@@ -504,6 +504,7 @@ def test_execute_workflow_aborts_on_first_failed_step(engine: WorkflowEngine) ->
 
     assert result is False
     assert call_order == ["backup"]
+    assert engine.failure_reason == "Step 1 of 2 failed: backup.local.backup, workflow aborted"
 
 
 def _run_with_step_results(
@@ -537,19 +538,22 @@ def test_continue_on_error_runs_remaining_steps_and_fails(engine: WorkflowEngine
 
     assert result is False
     assert calls == ["pre", "rclone.a", "rclone.b", "rclone.c", "on_error"]
-    log_error.assert_called_with("  %d of %d steps failed: %s", 2, 3, "rclone.a, rclone.c")
+    assert engine.failure_reason == "2 of 3 steps failed: rclone.a, rclone.c"
+    log_error.assert_called_with("  %s", engine.failure_reason)
 
 
 def test_continue_on_error_without_failure_succeeds(engine: WorkflowEngine) -> None:
     result, calls = _run_with_step_results(engine, {"rclone.a": True, "rclone.b": True})
     assert result is True
     assert calls == ["pre", "rclone.a", "rclone.b", "post"]
+    assert engine.failure_reason is None
 
 
 def test_continue_on_error_still_aborts_on_workflow_pre_hook(engine: WorkflowEngine) -> None:
     result, calls = _run_with_step_results(engine, {"rclone.a": True}, hooks_ok=False)
     assert result is False
     assert calls == ["pre", "on_error"]
+    assert engine.failure_reason == "Workflow pre-hook failed"
 
 
 def test_continue_on_error_does_not_swallow_cancellation(engine: WorkflowEngine) -> None:
