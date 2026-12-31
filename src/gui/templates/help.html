@@ -179,7 +179,9 @@
           (<code>minute hour day month weekday</code>), so <code>0 2 * * *</code> is daily at 02:00 and
           <code>*/30 * * * *</code> every 30 minutes. The field previews the next runs while you type. All
           schedules and every next-run time in the UI use the container's local time - check it if runs happen
-          an hour off. Without a schedule a task runs only when you start it.</dd>
+          an hour off. Without a schedule a task runs only when you start it. When the clocks go forward, a run
+          due in the skipped hour starts once right after it; when they go back, a run at a fixed hour starts only
+          the first time, while schedules that run every hour simply continue.</dd>
       </div>
       <div>
         <dt>Workflows</dt>

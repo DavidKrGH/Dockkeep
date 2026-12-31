@@ -13,13 +13,8 @@
     password: "password",
   };
 
-  var cronFields = [
-    { min: 0, max: 59, name: "Minute" },
-    { min: 0, max: 23, name: "Hour" },
-    { min: 1, max: 31, name: "Day" },
-    { min: 1, max: 12, name: "Month" },
-    { min: 0, max: 7, name: "Weekday" },
-  ];
+  var cronPreviewDelay = 250;
+  var cronPreviewRequests = new WeakMap();
 
   function updateCredential(select, changed) {
     var wrapper = select.closest("[data-credential-scope]") || select.closest("fieldset");
@@ -73,163 +68,72 @@
     }
   }
 
-  function parseCronPart(part, field) {
-    var values = new Set();
-    var items = part.split(",");
-    var unrestricted = part === "*";
-    if (!part || items.some(function (item) { return item === ""; })) {
-      throw new Error(field.name + " is empty.");
-    }
-
-    items.forEach(function (item) {
-      var step = 1;
-      var base = item;
-      if (item.indexOf("/") !== -1) {
-        var stepParts = item.split("/");
-        if (stepParts.length !== 2 || !/^\d+$/.test(stepParts[1])) {
-          throw new Error(field.name + " has an invalid step value.");
-        }
-        base = stepParts[0];
-        step = Number(stepParts[1]);
-        if (step < 1) {
-          throw new Error(field.name + " needs a step value greater than 0.");
-        }
-      }
-
-      var start;
-      var end;
-      if (base === "*") {
-        start = field.min;
-        end = field.max;
-      } else if (base.indexOf("-") !== -1) {
-        var range = base.split("-");
-        if (range.length !== 2 || !/^\d+$/.test(range[0]) || !/^\d+$/.test(range[1])) {
-          throw new Error(field.name + " has an invalid range.");
-        }
-        start = Number(range[0]);
-        end = Number(range[1]);
-      } else if (/^\d+$/.test(base)) {
-        start = Number(base);
-        end = Number(base);
-      } else {
-        throw new Error(field.name + " may contain only numbers, *, lists, ranges, or steps.");
-      }
-
-      if (start < field.min || end > field.max || start > end) {
-        throw new Error(field.name + " is outside " + field.min + "-" + field.max + ".");
-      }
-
-      for (var value = start; value <= end; value += step) {
-        values.add(field.name === "Weekday" && value === 7 ? 0 : value);
-      }
-    });
-
-    return { values: values, unrestricted: unrestricted };
-  }
-
-  function parseCronExpression(expression) {
-    var parts = expression.trim().split(/\s+/);
-    if (parts.length !== 5) {
-      throw new Error("Cron needs exactly 5 fields: minute hour day month weekday.");
-    }
-    return parts.map(function (part, index) {
-      return parseCronPart(part, cronFields[index]);
-    });
-  }
-
-  function cronMatches(date, parsed) {
-    var dayOfMonth = parsed[2].values.has(date.getDate());
-    var dayOfWeek = parsed[4].values.has(date.getDay());
-    var dayMatches = parsed[2].unrestricted || parsed[4].unrestricted
-      ? dayOfMonth && dayOfWeek
-      : dayOfMonth || dayOfWeek;
-
-    return (
-      parsed[0].values.has(date.getMinutes()) &&
-      parsed[1].values.has(date.getHours()) &&
-      dayMatches &&
-      parsed[3].values.has(date.getMonth() + 1)
-    );
-  }
-
-  function nextCronRuns(parsed, limit) {
-    var runs = [];
-    var cursor = new Date();
-    cursor.setSeconds(0, 0);
-    cursor.setMinutes(cursor.getMinutes() + 1);
-    var maxChecks = 60 * 24 * 366 * 2;
-
-    for (var checked = 0; checked < maxChecks && runs.length < limit; checked += 1) {
-      if (cronMatches(cursor, parsed)) {
-        runs.push(new Date(cursor));
-      }
-      cursor.setMinutes(cursor.getMinutes() + 1);
-    }
-
-    return runs;
-  }
-
-  function pad(value) {
-    return String(value).padStart(2, "0");
-  }
-
-  function formatRun(date) {
-    var weekday = new Intl.DateTimeFormat("en-US", { weekday: "short" }).format(date);
-    return (
-      weekday +
-      ", " +
-      date.getFullYear() +
-      "-" +
-      pad(date.getMonth() + 1) +
-      "-" +
-      pad(date.getDate()) +
-      " " +
-      pad(date.getHours()) +
-      ":" +
-      pad(date.getMinutes())
-    );
-  }
-
-  function updateCronPreview(input) {
+  function showCronPreview(input, state, message, runs) {
     var wrapper = input.closest("[data-cron-field]");
-    if (!wrapper) {
-      return;
-    }
-    var preview = wrapper.querySelector("[data-cron-preview]");
-    var status = wrapper.querySelector("[data-cron-status]");
-    var runsList = wrapper.querySelector("[data-cron-runs]");
+    var preview = wrapper && wrapper.querySelector("[data-cron-preview]");
+    var status = wrapper && wrapper.querySelector("[data-cron-status]");
+    var runsList = wrapper && wrapper.querySelector("[data-cron-runs]");
     if (!preview || !status || !runsList) {
       return;
     }
 
+    preview.dataset.state = state;
+    status.textContent = message;
     runsList.innerHTML = "";
+    runs.forEach(function (run) {
+      var item = document.createElement("li");
+      item.textContent = run;
+      runsList.appendChild(item);
+    });
+    if (state === "invalid") {
+      input.setAttribute("aria-invalid", "true");
+    } else {
+      input.removeAttribute("aria-invalid");
+    }
+  }
+
+  // The server computes the runs, so the preview matches the scheduler: same
+  // time zone and same handling of clock changes.
+  function updateCronPreview(input, delay) {
+    var previous = cronPreviewRequests.get(input);
+    if (previous) {
+      window.clearTimeout(previous.timer);
+    }
+    var request = {};
+    cronPreviewRequests.set(input, request);
+
     var expression = input.value.trim();
     if (!expression) {
-      preview.dataset.state = "empty";
-      status.textContent = "No schedule: manual runs only.";
-      input.removeAttribute("aria-invalid");
+      showCronPreview(input, "empty", "No schedule: manual runs only.", []);
       return;
     }
 
-    try {
-      var parsed = parseCronExpression(expression);
-      var runs = nextCronRuns(parsed, 3);
-      if (!runs.length) {
-        throw new Error("No run was found for this expression in the next 2 years.");
+    function show(state, message, runs) {
+      // Ignore answers for a value that has been edited since.
+      if (cronPreviewRequests.get(input) === request) {
+        showCronPreview(input, state, message, runs);
       }
-      preview.dataset.state = "valid";
-      status.textContent = "Automatic execution, upcoming runs:";
-      runs.forEach(function (run) {
-        var item = document.createElement("li");
-        item.textContent = formatRun(run);
-        runsList.appendChild(item);
-      });
-      input.removeAttribute("aria-invalid");
-    } catch (error) {
-      preview.dataset.state = "invalid";
-      status.textContent = error.message;
-      input.setAttribute("aria-invalid", "true");
     }
+
+    request.timer = window.setTimeout(function () {
+      fetch("/config/schedule-preview?schedule=" + encodeURIComponent(expression))
+        .then(function (response) {
+          if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+          }
+          return response.json();
+        })
+        .then(function (result) {
+          if (result.error) {
+            show("invalid", result.error, []);
+          } else {
+            show("valid", "Automatic execution, upcoming runs:", result.runs);
+          }
+        })
+        .catch(function () {
+          show("empty", "Preview of upcoming runs is unavailable.", []);
+        });
+    }, delay);
   }
 
   function selectedBackend(scope) {
@@ -310,7 +214,7 @@
       updateProvider(select);
     });
     scope.querySelectorAll("[data-cron-schedule]").forEach(function (input) {
-      updateCronPreview(input);
+      updateCronPreview(input, 0);
     });
     scope.querySelectorAll("[data-field-info-scope]").forEach(function (container) {
       updateFieldInfo(container);
@@ -323,7 +227,7 @@
       return;
     }
 
-    updateCronPreview(target);
+    updateCronPreview(target, cronPreviewDelay);
   });
 
   document.addEventListener("click", function (event) {

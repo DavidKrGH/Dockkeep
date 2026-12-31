@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
+from ...services.scheduling import schedule_preview
 from ._helpers import get_services, template_response
 
 router = APIRouter(prefix="/config")
@@ -31,6 +32,17 @@ def _render(
 @router.get("", response_class=HTMLResponse)
 async def config_page() -> Response:
     return RedirectResponse(url="/config/jobs", status_code=303)
+
+
+@router.get("/schedule-preview")
+def schedule_preview_data(
+    schedule: str = Query(min_length=1, max_length=200),
+) -> dict[str, list[str] | str]:
+    """Return the next runs as the scheduler would start them."""
+    try:
+        return {"runs": schedule_preview(schedule)}
+    except ValueError as exc:
+        return {"error": str(exc)}
 
 
 @router.get("/raw", response_class=HTMLResponse)
