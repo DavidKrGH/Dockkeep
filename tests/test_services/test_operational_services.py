@@ -2541,6 +2541,9 @@ class _RecordingStatsCollector:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, BackupRunStatsContext]] = []
 
+    def is_known_repository(self, repository: str) -> bool:
+        return False
+
     async def collect_and_store_async(
         self, job: str, backup: str, context: BackupRunStatsContext
     ) -> None:

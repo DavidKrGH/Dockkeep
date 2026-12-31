@@ -46,6 +46,18 @@ class BackupStatsCollector:
         self._backup_locks: dict[tuple[str, str], threading.Lock] = {}
         self._backup_locks_lock = threading.Lock()
 
+    def is_known_repository(self, repository: str) -> bool:
+        """Return whether a repository was recorded at this location before.
+
+        An unreadable cache must not block backups, so it counts as unknown.
+        """
+        try:
+            key = repository_location_key_for_display(repository)
+            return self._store.resolve_location(key) is not None
+        except Exception:
+            logger.warning("Could not look up repository location", exc_info=True)
+            return False
+
     def collect_and_store(
         self,
         job: str,

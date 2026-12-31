@@ -266,7 +266,9 @@ def test_run_backup_uses_resolved_backup_sources(
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         asyncio.run(engine._run_backup("local"))
 
-    mock_cls.assert_called_once_with("test-job", ["/backup-data"], dry_run=False, timeout=None)
+    mock_cls.assert_called_once_with(
+        "test-job", ["/backup-data"], dry_run=False, timeout=None, is_known_repository=None
+    )
 
 
 def test_run_backup_records_artifact_candidate_from_executor_summary(
@@ -330,7 +332,9 @@ def test_run_backup_backup_calls_executor(engine: WorkflowEngine) -> None:
     with patch("src.core.workflow.BackupExecutor") as mock_cls:
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         result = asyncio.run(engine._run_backup_backup("local"))
-    mock_cls.assert_called_once_with("test-job", ["/data"], dry_run=False, timeout=None)
+    mock_cls.assert_called_once_with(
+        "test-job", ["/data"], dry_run=False, timeout=None, is_known_repository=None
+    )
     assert result is True
 
 
@@ -366,7 +370,7 @@ def test_run_rclone_calls_executor(engine: WorkflowEngine) -> None:
     with patch("src.core.workflow.RcloneExecutor") as mock_cls:
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         result = asyncio.run(engine._run_rclone("offsite"))
-    mock_cls.assert_called_once_with("test-job", dry_run=False, timeout=None)
+    mock_cls.assert_called_once_with("test-job", dry_run=False, timeout=None, restic_env=ANY)
     assert result is True
 
 
@@ -377,7 +381,7 @@ def test_run_rclone_uses_task_timeout(job_config: ResolvedJobConfig) -> None:
     with patch("src.core.workflow.RcloneExecutor") as mock_cls:
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         result = asyncio.run(engine._run_rclone("offsite"))
-    mock_cls.assert_called_once_with("test-job", dry_run=False, timeout=37)
+    mock_cls.assert_called_once_with("test-job", dry_run=False, timeout=37, restic_env=ANY)
     assert result is True
 
 
@@ -624,7 +628,9 @@ def test_dry_run_propagated_to_backup_executor(job_config: ResolvedJobConfig) ->
     with patch("src.core.workflow.BackupExecutor") as mock_cls:
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         asyncio.run(engine._run_backup_backup("local"))
-    mock_cls.assert_called_once_with("test-job", ["/data"], dry_run=True, timeout=None)
+    mock_cls.assert_called_once_with(
+        "test-job", ["/data"], dry_run=True, timeout=None, is_known_repository=None
+    )
 
 
 def test_dry_run_propagated_to_forget_executor(job_config: ResolvedJobConfig) -> None:
@@ -648,7 +654,7 @@ def test_dry_run_propagated_to_rclone_executor(job_config: ResolvedJobConfig) ->
     with patch("src.core.workflow.RcloneExecutor") as mock_cls:
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         asyncio.run(engine._run_rclone("offsite"))
-    mock_cls.assert_called_once_with("test-job", dry_run=True, timeout=None)
+    mock_cls.assert_called_once_with("test-job", dry_run=True, timeout=None, restic_env=ANY)
 
 
 def test_dry_run_propagated_through_run_backup(
@@ -660,7 +666,9 @@ def test_dry_run_propagated_through_run_backup(
     with patch("src.core.workflow.BackupExecutor") as mock_cls:
         mock_cls.return_value.execute = AsyncMock(return_value=True)
         asyncio.run(engine._run_backup("local"))
-    mock_cls.assert_called_once_with("test-job", ["/data"], dry_run=True, timeout=None)
+    mock_cls.assert_called_once_with(
+        "test-job", ["/data"], dry_run=True, timeout=None, is_known_repository=None
+    )
 
 
 def test_dry_run_backup_skips_configured_hooks(
@@ -955,3 +963,21 @@ def test_cancelled_backup_executor_skips_on_error_hook(
         hook_run.assert_awaited_once_with([])
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("source", "known"), [("/backups/test/", True), ("/backups/other", False)])
+def test_run_rclone_passes_password_of_source_repository(
+    job_config: ResolvedJobConfig,
+    backup_config: ResolvedBackupConfig,
+    source: str,
+    known: bool,
+) -> None:
+    backup_config.repository = "/backups/test"
+    backup_config.credentials = ResolvedCredentials(password="secret")
+    job_config.rclone["offsite"].source = source
+    engine = WorkflowEngine("test-job", job_config)
+    with patch("src.core.workflow.RcloneExecutor") as mock_cls:
+        mock_cls.return_value.execute = AsyncMock(return_value=True)
+        asyncio.run(engine._run_rclone("offsite"))
+    env = mock_cls.call_args.kwargs["restic_env"]
+    assert (env is not None and env["RESTIC_PASSWORD"] == "secret") is known

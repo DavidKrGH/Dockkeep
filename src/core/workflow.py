@@ -13,6 +13,8 @@ from ..executors.prune import PruneExecutor
 from ..executors.rclone import RcloneExecutor
 from ..models.resolved_config import ResolvedBackupConfig, ResolvedJobConfig, ResolvedWorkflowConfig
 from ..utils.logging import job_logger_name, log_blank_line, log_task_context
+from ..utils.restic import resolve_env
+from .locking import canonical_resource_id
 
 StepStartedCallback = Callable[[str, str, str, str, object], Awaitable[str | None]]
 StepFinishedCallback = Callable[[str | None, str, bool, str | None, bool], Awaitable[None]]
@@ -35,6 +37,7 @@ class WorkflowEngine:
         dry_run: bool = False,
         on_step_started: StepStartedCallback | None = None,
         on_step_finished: StepFinishedCallback | None = None,
+        is_known_repository: Callable[[str], bool] | None = None,
     ) -> None:
         self.job_name = job_name
         self.job_config = job_config
@@ -44,6 +47,7 @@ class WorkflowEngine:
         self.completed_backup_artifacts: dict[str, list[BackupArtifactCandidate]] = {}
         self._on_step_started = on_step_started
         self._on_step_finished = on_step_finished
+        self._is_known_repository = is_known_repository
 
     async def execute_workflow(self, workflow_name: str, workflow: ResolvedWorkflowConfig) -> bool:
         """Führt alle Steps eines Workflows sequenziell aus, umgeben von Hooks.
@@ -267,7 +271,13 @@ class WorkflowEngine:
 
         restic_t = backup.timeouts.backup_timeout
         sources = backup.input.sources
-        executor = BackupExecutor(self.job_name, sources, dry_run=self.dry_run, timeout=restic_t)
+        executor = BackupExecutor(
+            self.job_name,
+            sources,
+            dry_run=self.dry_run,
+            timeout=restic_t,
+            is_known_repository=self._is_known_repository,
+        )
         success = await self._run_tracked_step(
             step=f"backup.{backup_name}.backup",
             backend="restic",
@@ -355,6 +365,7 @@ class WorkflowEngine:
             self.job_name,
             dry_run=self.dry_run,
             timeout=rclone_t,
+            restic_env=self._restic_env_for_source(task.source),
         )
         success = await self._run_tracked_step(
             step=f"rclone.{rclone_name}.rclone",
@@ -392,6 +403,14 @@ class WorkflowEngine:
         await self._on_step_finished(
             run_step_id, step, False, "Pre-hook failed, the task was not started", False
         )
+
+    def _restic_env_for_source(self, source: str) -> dict[str, str] | None:
+        """Liefert den Repository-Zugang, wenn ein Backup dieses Jobs dorthin schreibt."""
+        source_id = canonical_resource_id(source, allow_direct_rclone=True)
+        for backup in self.job_config.backup.values():
+            if canonical_resource_id(backup.repository, allow_direct_rclone=False) == source_id:
+                return resolve_env(backup.credentials.password, backup.credentials.password_file)
+        return None
 
     async def _run_tracked_step(
         self,

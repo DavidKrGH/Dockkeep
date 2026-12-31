@@ -651,6 +651,11 @@ class RunService:
             log_base_dir=self._log_base_dir,
             dry_run=dry_run,
             on_backup_success=on_success,
+            is_known_repository=(
+                self._stats_collector.is_known_repository
+                if self._stats_collector is not None
+                else None
+            ),
             on_operational_complete=mark_not_cancellable,
             run_history_service=self._run_history_service,
             run_id=run_id,

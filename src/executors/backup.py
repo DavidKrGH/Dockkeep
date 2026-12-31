@@ -1,11 +1,13 @@
 """Backup Task Executor."""
 
+import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from ..models.resolved_config import ResolvedBackupConfig
-from ..utils.restic import async_ensure_repository, resolve_env
+from ..utils.restic import async_check_repository, async_ensure_repository, resolve_env
 from .base import BaseExecutor
 
 
@@ -37,7 +39,12 @@ class BackupExecutor(BaseExecutor):
     """
 
     def __init__(
-        self, job_name: str, sources: list[str], dry_run: bool = False, timeout: int | None = None
+        self,
+        job_name: str,
+        sources: list[str],
+        dry_run: bool = False,
+        timeout: int | None = None,
+        is_known_repository: Callable[[str], bool] | None = None,
     ) -> None:
         """Initialisiert den BackupExecutor.
 
@@ -46,9 +53,12 @@ class BackupExecutor(BaseExecutor):
             sources: Liste der Quellpfade (config.input.sources, aufgelöst).
             dry_run: Wenn True, wird --dry-run an restic übergeben.
             timeout: Timeout in Sekunden für den restic-Subprozess. None = kein Timeout.
+            is_known_repository: Meldet, ob an diesem Ort schon einmal ein
+                Repository gesehen wurde. ``auto_init`` legt dort keins neu an.
         """
         super().__init__(job_name, dry_run=dry_run, timeout=timeout)
         self.sources = sources
+        self._is_known_repository = is_known_repository
         self.summary: BackupSummary | None = None
 
     async def execute(self, config: ResolvedBackupConfig) -> bool:
@@ -117,10 +127,7 @@ class BackupExecutor(BaseExecutor):
 
         env = resolve_env(config.credentials.password, config.credentials.password_file)
 
-        if config.execution.auto_init and not await async_ensure_repository(
-            repository, env, timeout=self._timeout, log=self.logger
-        ):
-            self.logger.error("Failed to initialize repository: %s", repository)
+        if config.execution.auto_init and not await self._ensure_repository(repository, env):
             return False
 
         cmd = self._build_command(repository, config)
@@ -137,6 +144,28 @@ class BackupExecutor(BaseExecutor):
             self.logger.error("Backup failed (%s)", repository)
 
         return success
+
+    async def _ensure_repository(self, repository: str, env: dict[str, str]) -> bool:
+        if self._is_known_repository is not None and await asyncio.to_thread(
+            self._is_known_repository, repository
+        ):
+            if await async_check_repository(
+                repository, env, timeout=self._timeout, log=self.logger
+            ):
+                return True
+            self.logger.error(
+                "Repository %s is not accessible, but Dockkeep has used it before. "
+                "auto_init does not create a new one in its place. Check that the volume "
+                "is mounted and the path and password are correct. If you want a new "
+                "repository here, delete this location on the Repositories page or run "
+                "'restic init' in 'dk shell'.",
+                repository,
+            )
+            return False
+        if await async_ensure_repository(repository, env, timeout=self._timeout, log=self.logger):
+            return True
+        self.logger.error("Failed to initialize repository: %s", repository)
+        return False
 
     def _capture_json_stdout(self, line: str) -> None:
         """Capture restic JSON summary lines without logging raw JSON."""

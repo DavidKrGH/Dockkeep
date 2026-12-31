@@ -109,6 +109,7 @@ class JobRunner:
         run_id: str | None = None,
         lock_retry_count: int | None = None,
         lock_retry_delay: int | None = None,
+        is_known_repository: Callable[[str], bool] | None = None,
     ) -> None:
         """Initialisiert den JobRunner.
 
@@ -131,6 +132,8 @@ class JobRunner:
                 complete and before awaited post-processing starts, while resource locks are
                 still held.
             run_id: Optional RunManager ID to attach to stats post-processing.
+            is_known_repository: Optional lookup telling whether a repository was seen at a
+                location before; ``auto_init`` then refuses to create a new one there.
         """
         self.job_name = job_name
         self.job_config = job_config
@@ -153,6 +156,7 @@ class JobRunner:
             dry_run=dry_run,
             on_step_started=self._create_run_step,
             on_step_finished=self._finish_run_step,
+            is_known_repository=is_known_repository,
         )
 
     async def run_backup(self, backup_name: str) -> bool:

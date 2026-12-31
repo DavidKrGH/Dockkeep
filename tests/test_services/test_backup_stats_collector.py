@@ -809,3 +809,26 @@ def test_backup_artifact_identity_comes_from_latest_snapshot_not_summary_snapsho
             """).fetchall()
     assert [(row[0], row[2], row[3]) for row in rows] == [("snap2", "step-latest", "run-latest")]
     assert '"snapshot_id":"summary-id"' in rows[0][1]
+
+
+def test_is_known_repository_follows_recorded_locations(tmp_path: Path) -> None:
+    store = RepositoryArtifactStore(db_path=tmp_path / "appdata.db")
+    collector = BackupStatsCollector(MagicMock(), store)
+    assert collector.is_known_repository("/backups/repo") is False
+
+    resolution = store.resolve_observed_location(
+        backend="restic",
+        backend_repository_id="abc",
+        repository_location_key="local:/backups/repo",
+        display_repository="/backups/repo",
+    )
+    assert collector.is_known_repository("/backups/repo/") is True
+
+    store.delete_location(str(resolution["repository_id"]), str(resolution["location_id"]))
+    assert collector.is_known_repository("/backups/repo") is False
+
+
+def test_is_known_repository_treats_unreadable_cache_as_unknown() -> None:
+    store = MagicMock()
+    store.resolve_location.side_effect = sqlite3.OperationalError("database is locked")
+    assert BackupStatsCollector(MagicMock(), store).is_known_repository("/backups/repo") is False

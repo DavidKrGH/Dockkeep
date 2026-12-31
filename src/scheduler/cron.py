@@ -152,6 +152,7 @@ class CronScheduler:
         on_backup_success: (
             Callable[[str, str, BackupRunStatsContext], Awaitable[object]] | None
         ) = None,
+        is_known_repository: Callable[[str], bool] | None = None,
     ) -> None:
         """Initialisiert den CronScheduler.
 
@@ -170,6 +171,8 @@ class CronScheduler:
             on_backup_success: Optional callback invoked after each successful backup run.
                 Used by the GUI scheduler to update the stats cache. Remains None in
                 headless CLI mode.
+            is_known_repository: Optional lookup telling whether a repository was seen
+                at a location before. None in headless CLI mode, which has no AppData.
         """
         self.config = config
         self._config_lock = threading.RLock()
@@ -199,6 +202,7 @@ class CronScheduler:
         self._last_check_time: datetime | None = None
         self._reload_error: SchedulerStatusError | None = None
         self._on_backup_success = on_backup_success if owner == "gui" else None
+        self._is_known_repository = is_known_repository
         self._last_log_cleanup_day: date | None = None
         self.logger = setup_system_logger(config.global_.log_level, self.log_base_dir)
 
@@ -623,6 +627,7 @@ class CronScheduler:
                 log_level=config.global_.log_level,
                 log_base_dir=self.log_base_dir,
                 on_backup_success=self._on_backup_success,
+                is_known_repository=self._is_known_repository,
                 on_operational_complete=mark_not_cancellable,
                 run_history_service=self._run_history_service,
                 run_id=run_id if self._run_history_service is not None else None,
@@ -698,6 +703,7 @@ class CronScheduler:
                 log_level=config.global_.log_level,
                 log_base_dir=self.log_base_dir,
                 on_backup_success=self._on_backup_success,
+                is_known_repository=self._is_known_repository,
                 on_operational_complete=mark_not_cancellable,
                 run_history_service=self._run_history_service,
                 run_id=run_id if self._run_history_service is not None else None,
@@ -765,6 +771,7 @@ class CronScheduler:
                 log_level=config.global_.log_level,
                 log_base_dir=self.log_base_dir,
                 on_backup_success=self._on_backup_success,
+                is_known_repository=self._is_known_repository,
                 on_operational_complete=mark_not_cancellable,
                 run_history_service=self._run_history_service,
                 run_id=run_id if self._run_history_service is not None else None,
