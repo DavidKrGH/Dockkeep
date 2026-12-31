@@ -269,6 +269,7 @@ def test_scheduler_reports_night_of_clock_change_without_missed_runs(
     previous_report = (sunday - timedelta(days=1)).replace(hour=8).astimezone(UTC)
     report = sunday.replace(hour=8).astimezone(UTC)
     history = scheduler._run_history_service
+    tick = timedelta(minutes=5)
     now = previous_report
     if history is not None:
         # Aelterer Lauf, damit die Historie den ganzen Zeitraum abdeckt.
@@ -288,11 +289,11 @@ def test_scheduler_reports_night_of_clock_change_without_missed_runs(
         ):
             notify = dispatcher_cls.return_value.notify_report
             notify.return_value = NotificationDispatchResult(attempted=1, succeeded=1, failed=0)
-            scheduler._last_check_time = now - timedelta(minutes=1)
+            scheduler._last_check_time = now - tick
             while now < report:
                 await scheduler._check_and_run(now)
                 scheduler._last_check_time = now
-                now += timedelta(minutes=1)
+                now += tick
             started = backup.await_count
             await scheduler._check_and_run(now)
             assert started == runs

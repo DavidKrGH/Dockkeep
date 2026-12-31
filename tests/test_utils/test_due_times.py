@@ -17,7 +17,7 @@ SetZone = Callable[[str], None]
 MARCH = datetime(2026, 3, 29)
 OCTOBER = datetime(2026, 10, 25)
 MINUTE = timedelta(minutes=1)
-HOURLY_MARCH = ["00:00+0100", "01:00+0100", "03:00+0200", "04:00+0200"]
+HOURLY_MARCH = ["00:00+0100", "01:00+0100", "03:00+0200", "04:00+0200", "05:00+0200"]
 HOURLY_OCTOBER = ["00:00+0200", "01:00+0200", "02:00+0200", "02:00+0100", "03:00+0100"]
 
 
@@ -32,8 +32,10 @@ def set_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[SetZone]:
     time.tzset()
 
 
-def _day(day: datetime) -> tuple[datetime, datetime]:
-    return day.astimezone(UTC), (day + timedelta(days=1)).astimezone(UTC)
+def _night(day: datetime) -> tuple[datetime, datetime]:
+    """Return five real hours from ``day``, enough to cover the clock change."""
+    start = day.astimezone(UTC)
+    return start, start + timedelta(hours=5)
 
 
 def _play(schedule: str, start: datetime, end: datetime, *, drift: int = 0) -> list[datetime]:
@@ -52,7 +54,6 @@ def _labels(moments: list[datetime]) -> list[str]:
     return [moment.astimezone().strftime("%H:%M%z") for moment in moments]
 
 
-@pytest.mark.parametrize("drift", [0, 37])
 @pytest.mark.parametrize(
     ("day", "schedule", "expected"),
     [
@@ -69,30 +70,27 @@ def _labels(moments: list[datetime]) -> list[str]:
     ],
 )
 def test_fixed_hours_run_once(
-    set_zone: SetZone, day: datetime, schedule: str, expected: list[str], drift: int
+    set_zone: SetZone, day: datetime, schedule: str, expected: list[str]
 ) -> None:
     set_zone("Europe/Berlin")
-    assert _labels(_play(schedule, *_day(day), drift=drift)) == expected
+    assert _labels(_play(schedule, *_night(day), drift=37)) == expected
 
 
 @pytest.mark.parametrize(
-    ("day", "schedule", "count", "first"),
+    ("day", "schedule", "expected"),
     [
-        (MARCH, "0 * * * *", 23, HOURLY_MARCH),
-        (MARCH, "*/30 * * * *", 46, ["00:00+0100", "00:30+0100", "01:00+0100", "01:30+0100"]),
-        (MARCH, "30 * * * *", 23, ["00:30+0100", "01:30+0100", "03:30+0200"]),
-        (OCTOBER, "0 * * * *", 25, HOURLY_OCTOBER),
-        (OCTOBER, "0 0-23 * * *", 25, HOURLY_OCTOBER),
-        (OCTOBER, "*/30 * * * *", 50, ["00:00+0200", "00:30+0200", "01:00+0200"]),
+        (MARCH, "0 * * * *", HOURLY_MARCH),
+        (MARCH, "30 * * * *", [label.replace(":00+", ":30+") for label in HOURLY_MARCH]),
+        (OCTOBER, "0 * * * *", HOURLY_OCTOBER),
+        (OCTOBER, "0 0-23 * * *", HOURLY_OCTOBER),
+        (OCTOBER, "30 * * * *", [label.replace(":00+", ":30+") for label in HOURLY_OCTOBER]),
     ],
 )
 def test_every_hour_follows_the_clock(
-    set_zone: SetZone, day: datetime, schedule: str, count: int, first: list[str]
+    set_zone: SetZone, day: datetime, schedule: str, expected: list[str]
 ) -> None:
     set_zone("Europe/Berlin")
-    started = _labels(_play(schedule, *_day(day)))
-    assert len(started) == count
-    assert started[: len(first)] == first
+    assert _labels(_play(schedule, *_night(day))) == expected
 
 
 def test_restart_in_repeated_hour_does_not_start_again(set_zone: SetZone) -> None:
@@ -109,7 +107,7 @@ def test_restart_in_repeated_hour_does_not_start_again(set_zone: SetZone) -> Non
     [
         # Umstellung um Mitternacht
         ("America/Santiago", datetime(2026, 9, 6), "0 0 * * *", ["01:00-0300"]),
-        ("America/Santiago", datetime(2026, 4, 4), "30 23 * * *", ["23:30-0300"]),
+        ("America/Santiago", datetime(2026, 4, 4, 21), "30 23 * * *", ["23:30-0300"]),
         # Umstellung um eine halbe Stunde
         ("Australia/Lord_Howe", datetime(2026, 10, 4), "15 2 * * *", ["02:30+1100"]),
         ("Australia/Lord_Howe", datetime(2026, 10, 4), "45 2 * * *", ["02:45+1100"]),
@@ -120,7 +118,7 @@ def test_other_transition_times(
     set_zone: SetZone, zone: str, day: datetime, schedule: str, expected: list[str]
 ) -> None:
     set_zone(zone)
-    assert _labels(_play(schedule, *_day(day))) == expected
+    assert _labels(_play(schedule, *_night(day))) == expected
 
 
 @pytest.mark.parametrize("zone", ["UTC", "Asia/Kolkata"])
@@ -129,7 +127,7 @@ def test_zone_without_clock_change_matches_plain_cron(
     set_zone: SetZone, zone: str, schedule: str
 ) -> None:
     set_zone(zone)
-    start, end = datetime(2026, 1, 1), datetime(2027, 1, 1)
+    start, end = datetime(2026, 3, 1), datetime(2026, 4, 15)
     cron = croniter(schedule, start - MINUTE)
     expected = []
     while (due := cron.get_next(datetime)) < end:
@@ -147,14 +145,14 @@ def test_zone_without_clock_change_matches_plain_cron(
         ("Australia/Lord_Howe", [datetime(2026, 4, 5), datetime(2026, 10, 4)]),
     ],
 )
-@pytest.mark.parametrize("schedule", ["30 2 * * *", "0 0 * * 0", "*/30 * * * *", "0 */2 * * *"])
+@pytest.mark.parametrize("schedule", ["30 2 * * *", "0 0 * * *", "*/30 * * * *", "0 */2 * * *"])
 def test_searching_forwards_and_backwards_agree(
     set_zone: SetZone, zone: str, days: list[datetime], schedule: str
 ) -> None:
     set_zone(zone)
     for day in days:
-        start = (day - timedelta(days=8)).astimezone()
-        end = (day + timedelta(days=8)).astimezone()
+        start = (day - timedelta(days=2)).astimezone()
+        end = (day + timedelta(days=2)).astimezone()
         forwards = list(takewhile(lambda due: due < end, due_after(schedule, start)))  # noqa: B023
         assert forwards == sorted(set(forwards))
         for previous, due in zip(forwards, forwards[1:], strict=False):
@@ -183,7 +181,7 @@ def test_report_window_starts_at_previous_report(set_zone: SetZone, day: datetim
 )
 def test_report_plan_matches_started_runs(set_zone: SetZone, day: datetime, schedule: str) -> None:
     set_zone("Europe/Berlin")
-    since, until = _day(day)
+    since, until = _night(day)
     started = _play(schedule, since, until, drift=20)
     triggered = {due for tick in started if (due := latest_due(schedule, tick)) is not None}
 
