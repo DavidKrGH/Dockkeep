@@ -6,6 +6,11 @@ from ._helpers import get_services, template_response
 
 router = APIRouter(prefix="/config")
 
+INVALID_SCHEDULE = (
+    "Invalid cron expression, or one that is never due. "
+    "Expected 5 fields (minute hour day month weekday), e.g. 0 2 * * *."
+)
+
 
 def _error_message(error: object) -> str | None:
     if error is None:
@@ -41,8 +46,8 @@ def schedule_preview_data(
     """Return the next runs as the scheduler would start them."""
     try:
         return {"runs": schedule_preview(schedule)}
-    except ValueError as exc:
-        return {"error": str(exc)}
+    except ValueError:
+        return {"error": INVALID_SCHEDULE}
 
 
 @router.get("/raw", response_class=HTMLResponse)
