@@ -74,14 +74,12 @@ def is_safe(
     source: Path | str,
     *,
     target: str = TARGET,
-    sync_delete: bool = True,
     env: dict[str, str] | None = None,
 ) -> bool:
     return asyncio.run(
         repository_guard.async_target_is_safe(
             str(source),
             target,
-            sync_delete=sync_delete,
             restic_env=env,
             timeout=5,
             log=logging.getLogger("test"),
@@ -119,17 +117,15 @@ def test_same_config_bytes_need_no_password(commands: FakeCommands, repo: Path) 
     assert all(call[0] == "rclone" for call in commands.calls)
 
 
-@pytest.mark.parametrize("sync_delete", [True, False])
 def test_different_repository_is_refused(
     commands: FakeCommands,
     repo: Path,
     caplog: pytest.LogCaptureFixture,
-    sync_delete: bool,
 ) -> None:
     commands.listing = REPO_LISTING
     commands.target_config = b"other"
     commands.ids = {str(repo): "aaa", f"rclone:{TARGET}": "bbb"}
-    assert not is_safe(repo, sync_delete=sync_delete, env=ENV)
+    assert not is_safe(repo, env=ENV)
     assert "different Restic repository" in caplog.text
 
 
@@ -183,24 +179,9 @@ def test_unreadable_target_config_is_refused(commands: FakeCommands, repo: Path)
     assert not is_safe(repo)
 
 
-def test_plain_sync_refuses_repository_target(commands: FakeCommands, plain: Path) -> None:
-    commands.listing = REPO_LISTING
-    assert not is_safe(plain)
-
-
-@pytest.mark.parametrize(
-    "result", [listing("config", "photos/"), listing(), CommandResult(1, "", "boom")]
-)
-def test_plain_sync_is_otherwise_unchanged(
-    commands: FakeCommands, plain: Path, result: CommandResult
-) -> None:
-    commands.listing = result
-    assert is_safe(plain)
-
-
 @pytest.mark.parametrize("source", ["plain", "remote"])
-def test_plain_copy_is_not_probed(commands: FakeCommands, plain: Path, source: str) -> None:
-    assert is_safe(plain if source == "plain" else "other:path", sync_delete=False)
+def test_ordinary_source_is_not_probed(commands: FakeCommands, plain: Path, source: str) -> None:
+    assert is_safe(plain if source == "plain" else "other:path")
     assert commands.calls == []
 
 

@@ -13,7 +13,7 @@ class RcloneExecutor(BaseExecutor):
 
     ``sync_delete=True`` uses destructive ``rclone sync`` and is guarded by a
     local-source readability/non-empty check before process startup. A Restic
-    repository at the target is never overwritten with different data.
+    repository is never mirrored over a different one.
     """
 
     def __init__(
@@ -57,7 +57,6 @@ class RcloneExecutor(BaseExecutor):
         if not await async_target_is_safe(
             config.source,
             config.target,
-            sync_delete=bool(config.sync_delete),
             restic_env=self._restic_env,
             timeout=self._timeout,
             log=self.logger,

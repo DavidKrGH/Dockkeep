@@ -390,7 +390,6 @@ def test_execute_stops_when_target_is_not_safe(
     guard.assert_awaited_once_with(
         str(tmp_path),
         "nas:repo",
-        sync_delete=sync_delete,
         restic_env=env,
         timeout=7,
         log=executor.logger,

@@ -731,10 +731,10 @@ clearing the remote.
 repository, Dockkeep checks the target before every copy or sync. The task fails
 without changing anything if the target holds a different Restic repository or
 cannot be checked. Otherwise it runs as usual: with `sync_delete = true`,
-everything at the target that is not in the source is deleted. A deleting sync of
-ordinary files likewise refuses a target that contains a Restic repository. The
-check covers a repository that is itself the source or target directory, not
-repositories nested deeper inside it. It uses `rclone.conf` and the `RCLONE_*`
+everything at the target that is not in the source is deleted. Tasks whose
+source is not a Restic repository are not checked. The check covers a repository
+that is itself the source or target directory, not repositories nested deeper
+inside it. It uses `rclone.conf` and the `RCLONE_*`
 environment, but not a task's extra arguments.
 
 After a repository format upgrade, Dockkeep needs the password to recognise the

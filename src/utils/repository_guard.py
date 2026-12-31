@@ -1,7 +1,7 @@
-"""Guard against overwriting a Restic repository with different data.
+"""Guard against mirroring a Restic repository over a different one.
 
-An Rclone task that mirrors a Restic repository must only ever write to an
-empty target or to a copy of that same repository. Otherwise a repository that
+An Rclone task that mirrors a Restic repository must not write to a
+target that holds a different repository. Otherwise a repository that
 was re-created at the source path (for example because a volume was not mounted
 while ``auto_init`` was on) would replace the only remaining good copy.
 
@@ -39,17 +39,15 @@ async def async_target_is_safe(
     source: str,
     target: str,
     *,
-    sync_delete: bool,
     restic_env: dict[str, str] | None,
     timeout: int | None,
     log: logging.Logger,
 ) -> bool:
-    """Check that an Rclone task does not damage a Restic repository at the target.
+    """Check that a Restic repository is not mirrored over a different one.
 
     Args:
         source: Rclone source, usually a local directory.
         target: Rclone target in ``remote:path`` form.
-        sync_delete: Whether the task deletes extra files at the target.
         restic_env: Environment with the repository password, if known. Only
             used when the ``config`` files differ.
         timeout: Optional timeout in seconds for each probe command.
@@ -65,29 +63,14 @@ async def async_target_is_safe(
         log.error("Refusing rclone task, source is unreadable: %s (%s)", source, exc)
         return False
 
-    if not source_is_repository and not sync_delete:
+    if not source_is_repository:
         return True
 
     try:
         entries = await _list_target(target, timeout)
     except RepositoryProbeError as exc:
-        if not source_is_repository:
-            log.warning("Could not check target %s for a Restic repository: %s", target, exc)
-            return True
         log.error("Refusing rclone task, target could not be checked: %s (%s)", target, exc)
         return False
-
-    if not source_is_repository:
-        if {"config", "keys/"} <= entries:
-            log.error(
-                "Refusing rclone sync_delete: target %s contains a Restic repository, "
-                "but source %s does not. Nothing was changed. Use a different target, "
-                "or empty this one yourself if it is no longer needed.",
-                target,
-                source,
-            )
-            return False
-        return True
 
     if "config" not in entries:
         return True
