@@ -177,7 +177,7 @@ def _normalize_schedule(v: object) -> object:
     return v
 
 
-def _validate_cron_schedule(v: object, *, example: str) -> object:
+def validate_cron_schedule(v: object, *, example: str) -> object:
     """Validate five-field cron expressions, including impossible schedules."""
     v = _normalize_schedule(v)
     if v is None:
@@ -413,7 +413,7 @@ class RawGlobalNotificationsConfig(StrictConfigModel):
     @classmethod
     def validate_report_schedule(cls, v: object) -> object:
         """Validate the optional periodic report cron expression."""
-        return _validate_cron_schedule(v, example="'0 2 * * *'")
+        return validate_cron_schedule(v, example="'0 2 * * *'")
 
 
 class RawGlobalConfig(StrictConfigModel):
@@ -493,7 +493,7 @@ class RawRcloneSyncTaskConfig(StrictConfigModel):
 
         Empty or whitespace-only input is normalized to None (= no schedule).
         """
-        return _validate_cron_schedule(
+        return validate_cron_schedule(
             v,
             example="'0 3 * * *' (daily at 03:00) or '0 2 * * 1' (Mondays at 02:00)",
         )
@@ -662,7 +662,7 @@ class RawBackupConfig(StrictConfigModel):
         Raises:
             ValueError: Wenn der Ausdruck kein gültiges Cron-Format hat.
         """
-        return _validate_cron_schedule(
+        return validate_cron_schedule(
             v,
             example="'0 3 * * *' (daily at 03:00) or '0 2 * * 1' (Mondays at 02:00)",
         )
@@ -708,7 +708,7 @@ class RawWorkflowConfig(StrictConfigModel):
         Raises:
             ValueError: Wenn der Ausdruck kein gültiges Cron-Format hat.
         """
-        return _validate_cron_schedule(
+        return validate_cron_schedule(
             v,
             example="'0 3 * * *' (daily at 03:00) or '0 2 * * 1' (Mondays at 02:00)",
         )

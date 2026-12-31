@@ -1,20 +1,28 @@
 """Shared scheduling helpers for services and public config mappers."""
 
 from datetime import datetime
+from itertools import islice
 
-from croniter import CroniterBadDateError, croniter
-
+from ..models.config import validate_cron_schedule
 from ..models.resolved_config import ResolvedBackupConfig
+from ..utils.due_times import due_after, next_due
+
+SCHEDULE_PREVIEW_RUNS = 3
 
 
 def next_run_datetime(schedule: str | None) -> datetime | None:
-    if not schedule:
-        return None
-    try:
-        next_time: datetime = croniter(schedule, datetime.now().astimezone()).get_next(datetime)
-    except (CroniterBadDateError, ValueError):
-        return None
-    return next_time.astimezone()
+    return next_due(schedule, datetime.now().astimezone()) if schedule else None
+
+
+def schedule_preview(schedule: str) -> list[str]:
+    """Return the upcoming runs of a schedule for the config editor.
+
+    Raises:
+        ValueError: If the expression is invalid or never due.
+    """
+    validate_cron_schedule(schedule, example="'0 2 * * *'")
+    runs = islice(due_after(schedule, datetime.now().astimezone()), SCHEDULE_PREVIEW_RUNS)
+    return [run.strftime("%a, %Y-%m-%d %H:%M") for run in runs]
 
 
 def backup_steps(backup: ResolvedBackupConfig) -> list[str]:

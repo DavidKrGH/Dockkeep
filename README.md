@@ -616,6 +616,7 @@ job.
 Extended patterns inside those fields are fine (`*/30 * * * *`). Everything is
 evaluated in the container's local time, so `TZ` matters. No schedule means
 manual only. There is no `enabled` flag: remove the schedule or set it to `""`.
+What happens when the clocks change is described under [Time zones](#time-zones).
 
 **Unknown fields are rejected** while loading the configuration. That is a
 feature — a typo in a field name fails loudly instead of silently doing nothing.
@@ -1192,9 +1193,21 @@ Two habits are worth building:
 ### Time zones
 
 Schedules, next-run times, and log timestamps all use the container's local time.
-Set `TZ` in `.env` to your zone, otherwise "daily at 02:00" is 02:00 UTC. After a
-DST change, the next-run display is the authority — it is computed from the same
-clock the scheduler uses.
+Set `TZ` in `.env` to your zone, otherwise "daily at 02:00" is 02:00 UTC.
+
+When the clocks change, no scheduled run is lost or started twice. With
+`Europe/Berlin` as the example:
+
+| Schedule | March: 02:00–03:00 is skipped | October: 02:00–03:00 happens twice |
+|---|---|---|
+| Fixed hours, such as `30 2 * * *` or `0 */2 * * *` | runs once at 03:00 | runs only the first time |
+| Every hour, such as `0 * * * *` or `*/30 * * * *` | continues at the next regular time | runs both times |
+
+Next-run times and the periodic report follow the same rules. In March, a task
+moved to 03:00 starts together with tasks scheduled for 03:00. If they share a
+repository or Rclone endpoint, one of them is skipped unless
+`lock_retry_count` and `lock_retry_delay` let it wait long enough; tasks that
+belong together are better placed in one workflow.
 
 ## Disaster recovery: getting data back without Dockkeep
 

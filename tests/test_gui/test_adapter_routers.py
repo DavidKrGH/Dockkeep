@@ -1755,3 +1755,20 @@ def test_dashboard_runs_panel_fragment_uses_dashboard_service() -> None:
     request.app.state.services.dashboard_service.get_runs_panel_view.assert_called_once_with()
     request.app.state.services.dashboard_service.get_dashboard_view.assert_not_called()
     assert rendered == [{"template": "fragments/dashboard_runs.html", "context": panel_view}]
+
+
+def test_schedule_preview_returns_runs_or_error() -> None:
+    from src.gui.routers.config import router as config_router
+
+    app = FastAPI()
+    app.include_router(config_router)
+    with TestClient(app) as client:
+        valid = client.get("/config/schedule-preview", params={"schedule": "0 2 * * *"})
+        invalid = client.get("/config/schedule-preview", params={"schedule": "0 2 * *"})
+        missing = client.get("/config/schedule-preview")
+
+    assert valid.status_code == 200
+    assert len(valid.json()["runs"]) == 3
+    assert invalid.status_code == 200
+    assert "Invalid cron expression" in invalid.json()["error"]
+    assert missing.status_code == 422

@@ -15,8 +15,9 @@ from src.models.config import RawAppConfig
 from src.models.resolve import resolve_config
 from src.notifications.events import NotificationDispatchResult, NotificationReportEvent
 from src.scheduler.cron import CronScheduler
-from src.scheduler.report_plan import ScheduledTask, compare_plan, due_time
+from src.scheduler.report_plan import ScheduledTask, compare_plan
 from src.services.run_manager import RunKind, RunOrigin, RunRecord, RunStatus
+from src.utils.due_times import latest_due
 
 WEEK_START = datetime(2026, 1, 5, 8, 0, tzinfo=UTC)
 WEEK_END = WEEK_START + timedelta(days=7)
@@ -215,7 +216,7 @@ def test_cli_mode_compares_runs_triggered_by_this_process(tmp_path: Path) -> Non
 
 def test_run_started_after_window_counts_for_its_due_time() -> None:
     task = ScheduledTask("demo", TARGET, "59 7 * * *")
-    due = due_time(task.schedule, WEEK_END + timedelta(seconds=10))
+    due = latest_due(task.schedule, WEEK_END + timedelta(seconds=10))
     assert due is not None
 
     (result,) = compare_plan(
@@ -241,8 +242,64 @@ def test_clock_change_does_not_create_missed_runs(berlin: ZoneInfo, sunday: date
         (sunday + timedelta(days=day)).replace(hour=5, second=20, tzinfo=berlin)
         for day in range(-5, 2)
     ]
-    triggered = {due for start in starts if (due := due_time(task.schedule, start)) is not None}
+    triggered = {due for start in starts if (due := latest_due(task.schedule, start)) is not None}
 
     (result,) = compare_plan([task], {TARGET: triggered}, since=since, until=until)
 
     assert (result.planned, result.started) == (7, 7)
+
+
+@pytest.mark.parametrize("owner", ["gui", "scheduler-cli"])
+@pytest.mark.parametrize(
+    ("sunday", "schedule", "runs"),
+    [
+        (datetime(2026, 3, 29), "30 2 * * *", 1),
+        (datetime(2026, 3, 29), "*/30 * * * *", 46),
+        (datetime(2026, 10, 25), "30 2 * * *", 1),
+        (datetime(2026, 10, 25), "*/30 * * * *", 50),
+    ],
+)
+def test_scheduler_reports_night_of_clock_change_without_missed_runs(
+    berlin: ZoneInfo, tmp_path: Path, owner: str, sunday: datetime, schedule: str, runs: int
+) -> None:
+    """Tick through the 24 hours (23 or 25 on the clock) between two reports."""
+    scheduler = _scheduler(tmp_path, owner=owner)
+    scheduler.config.global_.notifications.report_schedule = "0 8 * * *"
+    scheduler.config.jobs["demo"].backup["local"].schedule = schedule
+    previous_report = (sunday - timedelta(days=1)).replace(hour=8).astimezone(UTC)
+    report = sunday.replace(hour=8).astimezone(UTC)
+    history = scheduler._run_history_service
+    now = previous_report
+    if history is not None:
+        # Aelterer Lauf, damit die Historie den ganzen Zeitraum abdeckt.
+        _fill_history(scheduler, _record(previous_report - timedelta(days=1)))
+
+    async def start_backup(*_: object) -> None:
+        if history is not None:
+            await history.create_run(_record(now, running=True))
+
+    backup = AsyncMock(side_effect=start_backup)
+
+    async def play() -> list[NotificationReportEvent]:
+        nonlocal now
+        with (
+            patch("src.scheduler.cron.NotificationDispatcher") as dispatcher_cls,
+            patch.object(scheduler, "_run_backup", new=backup),
+        ):
+            notify = dispatcher_cls.return_value.notify_report
+            notify.return_value = NotificationDispatchResult(attempted=1, succeeded=1, failed=0)
+            scheduler._last_check_time = now - timedelta(minutes=1)
+            while now < report:
+                await scheduler._check_and_run(now)
+                scheduler._last_check_time = now
+                now += timedelta(minutes=1)
+            started = backup.await_count
+            await scheduler._check_and_run(now)
+            assert started == runs
+            return [call.args[0] for call in notify.call_args_list]
+
+    first, second = asyncio.run(play())
+
+    assert (first.window_end, second.window_start) == (previous_report, previous_report)
+    assert second.window_end == report
+    assert [(t.planned, t.started) for t in second.scheduled] == [(runs, runs)]

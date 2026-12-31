@@ -13,8 +13,6 @@ from pathlib import Path
 from typing import Literal, cast
 from uuid import uuid4
 
-from croniter import CroniterBadDateError, croniter
-
 from ..core.job_runner import BackupRunStatsContext, JobRunner
 from ..core.locking import (
     JobAlreadyRunningError,
@@ -47,10 +45,11 @@ from ..services.run_manager import (
     TerminalHook,
 )
 from ..services.terminal_hooks import terminal_notification_only_hook, terminal_run_hook
+from ..utils.due_times import latest_due
 from ..utils.logging import cleanup_all_old_logs, setup_system_logger
 from ..utils.logging import log_base_dir as default_log_base_dir
 from ..utils.validation import load_config
-from .report_plan import compare_plan, due_time, scheduled_tasks
+from .report_plan import compare_plan, scheduled_tasks
 from .status import SchedulerStatusError, SchedulerStatusWriter
 
 TICK_INTERVAL = 60
@@ -528,7 +527,7 @@ class CronScheduler:
 
     def _note_triggered(self, target: str, schedule: str, now: datetime) -> None:
         """Merkt sich im CLI-Modus die Fälligkeit, die gerade einen Run ausgelöst hat."""
-        due = due_time(schedule, now)
+        due = latest_due(schedule, now)
         if self._run_history_service is None and due is not None:
             self._triggered.setdefault(target, set()).add(due)
 
@@ -651,7 +650,7 @@ class CronScheduler:
             def compare() -> tuple[NotificationReportScheduledTask, ...]:
                 for target, started_at in starts:
                     schedule = schedules.get(target)
-                    due = due_time(schedule, started_at) if schedule else None
+                    due = latest_due(schedule, started_at) if schedule else None
                     if due is not None:
                         triggered.setdefault(target, set()).add(due)
                 return compare_plan(tasks, triggered, since=since, until=window_end)
@@ -966,15 +965,13 @@ def _report_due_time(schedule: str, now: datetime) -> datetime:
     not at the later poll timestamp, so adjacent regular reports do not
     double-count runs when polling drifts by a few seconds.
     """
-    local_now = now.astimezone()
-    due: datetime = _croniter(schedule, local_now + timedelta(microseconds=1)).get_prev(datetime)
-    return due
+    return latest_due(schedule, now) or now
 
 
 def _report_window(schedule: str, now: datetime) -> tuple[datetime, datetime]:
     current_due = _report_due_time(schedule, now)
-    previous_due: datetime = _croniter(schedule, current_due).get_prev(datetime)
-    return previous_due, current_due
+    previous_due = latest_due(schedule, current_due - timedelta(microseconds=1))
+    return previous_due or current_due, current_due
 
 
 def _report_event_from_records(
@@ -1059,21 +1056,10 @@ def _is_due(
         >>> _is_due("* * * * *", datetime.now())
         True
     """
-    local_now = now.astimezone()
-    window_start = (
-        not_before.astimezone()
-        if not_before is not None
-        else local_now - timedelta(seconds=window_seconds)
-    )
-    try:
-        cron = _croniter(schedule, local_now + timedelta(microseconds=1))
-        last_due: datetime = cron.get_prev(datetime)
-    except (CroniterBadDateError, ValueError):
+    window_start = (not_before or now - timedelta(seconds=window_seconds)).astimezone()
+    last_due = latest_due(schedule, now)
+    if last_due is None:
         return False
     if include_not_before:
         return last_due >= window_start
     return last_due > window_start
-
-
-def _croniter(schedule: str, start_time: datetime) -> croniter:
-    return croniter(schedule, start_time)
