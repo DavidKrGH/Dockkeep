@@ -21,6 +21,7 @@ from ..notifications.events import (
     NotificationEvent,
     NotificationReportEvent,
     NotificationReportRunSummary,
+    NotificationReportScheduledTask,
 )
 from ..notifications.providers.mail import MailProvider
 from ..notifications.providers.pushover import PushoverProvider
@@ -209,6 +210,10 @@ def _test_report_event() -> NotificationReportEvent:
                 dry_run=False,
                 error="This is a test failure to preview the report layout.",
             ),
+        ),
+        scheduled=(
+            NotificationReportScheduledTask("dockkeep", "dockkeep.backup.report_test_ok", 2, 1),
+            NotificationReportScheduledTask("dockkeep", "dockkeep.backup.report_test_failed", 1, 1),
         ),
     )
 
