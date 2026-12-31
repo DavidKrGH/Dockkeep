@@ -502,6 +502,60 @@ def test_execute_workflow_aborts_on_first_failed_step(engine: WorkflowEngine) ->
     assert call_order == ["backup"]
 
 
+def _run_with_step_results(
+    engine: WorkflowEngine, results: dict[str, bool], *, hooks_ok: bool = True
+) -> tuple[bool, list[str]]:
+    """Führt einen continue_on_error-Workflow aus und protokolliert Steps und Hooks."""
+    workflow = ResolvedWorkflowConfig(steps=list(results), continue_on_error=True)
+    calls: list[str] = []
+
+    async def execute_step(step: str) -> bool:
+        calls.append(step)
+        return results[step]
+
+    async def run_hooks(_: list[str], context: str, *, timeout: int | None) -> bool:
+        del timeout
+        calls.append(context.rsplit(" ", 1)[-1])
+        return hooks_ok
+
+    with (
+        patch.object(engine, "execute_step", side_effect=execute_step),
+        patch.object(engine, "_run_hooks", side_effect=run_hooks),
+    ):
+        return asyncio.run(engine.execute_workflow("uploads", workflow)), calls
+
+
+def test_continue_on_error_runs_remaining_steps_and_fails(engine: WorkflowEngine) -> None:
+    with patch.object(engine.logger, "error") as log_error:
+        result, calls = _run_with_step_results(
+            engine, {"rclone.a": False, "rclone.b": True, "rclone.c": False}
+        )
+
+    assert result is False
+    assert calls == ["pre", "rclone.a", "rclone.b", "rclone.c", "on_error"]
+    log_error.assert_called_with("  %d of %d steps failed: %s", 2, 3, "rclone.a, rclone.c")
+
+
+def test_continue_on_error_without_failure_succeeds(engine: WorkflowEngine) -> None:
+    result, calls = _run_with_step_results(engine, {"rclone.a": True, "rclone.b": True})
+    assert result is True
+    assert calls == ["pre", "rclone.a", "rclone.b", "post"]
+
+
+def test_continue_on_error_still_aborts_on_workflow_pre_hook(engine: WorkflowEngine) -> None:
+    result, calls = _run_with_step_results(engine, {"rclone.a": True}, hooks_ok=False)
+    assert result is False
+    assert calls == ["pre", "on_error"]
+
+
+def test_continue_on_error_does_not_swallow_cancellation(engine: WorkflowEngine) -> None:
+    workflow = ResolvedWorkflowConfig(steps=["rclone.a", "rclone.b"], continue_on_error=True)
+    with patch.object(engine, "execute_step", side_effect=asyncio.CancelledError) as execute_step:
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine.execute_workflow("uploads", workflow))
+    execute_step.assert_called_once()
+
+
 def test_execute_workflow_single_step(engine: WorkflowEngine) -> None:
     """Ein Workflow mit einem Step führt genau diesen Step aus."""
     workflow = ResolvedWorkflowConfig(schedule="0 1 * * *", steps=["backup.local.backup"])

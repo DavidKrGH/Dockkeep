@@ -308,7 +308,9 @@
       </div>
       <div>
         <dt>Failed</dt>
-        <dd>A step failed. For workflows, the run stopped at the first failing step.</dd>
+        <dd>A step failed. For workflows, the run stopped at the first failing step, unless
+          <code>continue_on_error</code> is on: then the remaining steps ran as well, and the log ends with a list
+          of the failed ones.</dd>
       </div>
       <div>
         <dt>Skipped</dt>

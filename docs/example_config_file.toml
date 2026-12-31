@@ -313,6 +313,7 @@ notify_on_skipped = true
 [jobs.full_job.workflow.daily]
 schedule = "0 3 * * *"
 steps = ["backup.local", "backup.remote.backup", "rclone.offsite", "rclone.Nextcloud"]
+continue_on_error = false  # true: run the remaining steps after a failure; only for independent steps
 hook_timeout = 120
 pre_hooks = ["/scripts/pre-workflow-daily.sh"]
 post_hooks = ["/scripts/post-workflow-daily.sh"]

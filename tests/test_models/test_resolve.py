@@ -94,6 +94,13 @@ def test_resolve_returns_resolved_app_config() -> None:
     assert isinstance(resolved.jobs["job1"].workflows["w1"], ResolvedWorkflowConfig)
 
 
+def test_continue_on_error_is_set_per_workflow_and_off_by_default() -> None:
+    raw = _build_raw({"jobs": {"job1": {"workflow": {"w2": {"continue_on_error": True}}}}})
+    workflows = resolve_config(raw).jobs["job1"].workflows
+    assert workflows["w1"].continue_on_error is False
+    assert workflows["w2"].continue_on_error is True
+
+
 def test_example_config_full_job_local_resolves_expected_overrides() -> None:
     resolved = resolve_config(example_raw_app_config())
     full_job = resolved.jobs["full_job"]
