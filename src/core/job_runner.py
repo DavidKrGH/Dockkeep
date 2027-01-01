@@ -23,6 +23,7 @@ from .locking import (
 from .locking import (
     lock_dir as default_lock_dir,
 )
+from .repository_locations import location_key, repository_for_rclone_endpoint
 from .workflow import WorkflowEngine
 
 if TYPE_CHECKING:
@@ -431,13 +432,13 @@ class JobRunner:
         self._successful_rclone_tasks.clear()
         if self._dry_run or self._on_rclone_success is None:
             return
-        seen_targets: set[ResourceLock] = set()
+        seen_targets: set[str] = set()
         for task_name in task_names:
             target = self.job_config.rclone[task_name].target
-            resource = resource_for_rclone_endpoint(target)
-            if resource in seen_targets:
+            key = location_key(repository_for_rclone_endpoint(target))
+            if key in seen_targets:
                 continue
-            seen_targets.add(resource)
+            seen_targets.add(key)
             try:
                 await self._on_rclone_success(self.job_name, task_name)
             except Exception as exc:

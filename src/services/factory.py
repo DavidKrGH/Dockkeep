@@ -78,7 +78,9 @@ def create_services(config_path: Path, appdata_dir: Path | None = None) -> Servi
         backup_stats_service=backup_stats_service,
     )
     restore_registry = RestoreRegistry(db_path=appdata_db_path)
-    restore_service = RestoreService(config_service, restore_registry, run_manager)
+    restore_service = RestoreService(
+        config_service, restore_registry, run_manager, location_access=location_access
+    )
     config_editor_service = ConfigEditorService(config_service=config_service)
 
     run_control_client = RunControlClient(resolved_appdata_dir / "run-control.sock")

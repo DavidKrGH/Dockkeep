@@ -8,9 +8,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 from uuid import uuid4
 
 from ..core.job_runner import BackupRunStatsContext, JobRunner
@@ -69,6 +70,18 @@ REPORT_STATUSES = (
     RunStatus.CONFIG_ERROR,
     RunStatus.UNEXPECTED_ERROR,
 )
+
+
+class BackupCallback(Protocol):
+    def __call__(
+        self, job: str, backup: str, context: BackupRunStatsContext, /, *, config: ResolvedAppConfig
+    ) -> Awaitable[object]: ...
+
+
+class RcloneCallback(Protocol):
+    def __call__(
+        self, job: str, task: str, /, *, config: ResolvedAppConfig
+    ) -> Awaitable[object]: ...
 
 
 class SchedulerStartState(StrEnum):
@@ -150,11 +163,9 @@ class CronScheduler:
         start_result_callback: Callable[[str, str | None], None] | None = None,
         socket_path: Path | None = None,
         history_db_path: Path | None = None,
-        on_backup_success: (
-            Callable[[str, str, BackupRunStatsContext], Awaitable[object]] | None
-        ) = None,
+        on_backup_success: BackupCallback | None = None,
         is_known_repository: Callable[[str], bool] | None = None,
-        on_rclone_success: Callable[[str, str], Awaitable[object]] | None = None,
+        on_rclone_success: RcloneCallback | None = None,
     ) -> None:
         """Initialisiert den CronScheduler.
 
@@ -700,6 +711,38 @@ class CronScheduler:
             ),
         )
 
+    def _runner(
+        self,
+        config: ResolvedAppConfig,
+        job_name: str,
+        run_id: str,
+        mark_not_cancellable: MarkNotCancellable,
+    ) -> JobRunner:
+        """Keep the same resolved configuration across execution and collection."""
+        return JobRunner(
+            job_name,
+            config.jobs[job_name],
+            lock_dir=self.lock_dir,
+            log_level=config.global_.log_level,
+            log_base_dir=self.log_base_dir,
+            on_backup_success=(
+                partial(self._on_backup_success, config=config)
+                if self._on_backup_success is not None
+                else None
+            ),
+            is_known_repository=self._is_known_repository,
+            on_rclone_success=(
+                partial(self._on_rclone_success, config=config)
+                if self._on_rclone_success is not None
+                else None
+            ),
+            on_operational_complete=mark_not_cancellable,
+            run_history_service=self._run_history_service,
+            run_id=run_id if self._run_history_service is not None else None,
+            lock_retry_count=config.global_.lock_retry_count,
+            lock_retry_delay=config.global_.lock_retry_delay,
+        )
+
     def _make_backup_operation(
         self, config: ResolvedAppConfig, job_name: str, backup_name: str, run_id: str
     ) -> RunOperation:
@@ -709,24 +752,9 @@ class CronScheduler:
         JobAlreadyRunningError. Unerwartete Fehler werden vom JobRunner selbst
         behandelt; CancelledError wird durchgereicht.
         """
-        job_config = config.jobs[job_name]
 
         async def operation(mark_not_cancellable: MarkNotCancellable) -> bool:
-            runner = JobRunner(
-                job_name,
-                job_config,
-                lock_dir=self.lock_dir,
-                log_level=config.global_.log_level,
-                log_base_dir=self.log_base_dir,
-                on_backup_success=self._on_backup_success,
-                is_known_repository=self._is_known_repository,
-                on_rclone_success=self._on_rclone_success,
-                on_operational_complete=mark_not_cancellable,
-                run_history_service=self._run_history_service,
-                run_id=run_id if self._run_history_service is not None else None,
-                lock_retry_count=config.global_.lock_retry_count,
-                lock_retry_delay=config.global_.lock_retry_delay,
-            )
+            runner = self._runner(config, job_name, run_id, mark_not_cancellable)
             try:
                 success = await runner.run_backup(backup_name)
             except asyncio.CancelledError:
@@ -787,24 +815,9 @@ class CronScheduler:
         JobAlreadyRunningError. Unerwartete Fehler werden vom JobRunner selbst
         behandelt; CancelledError wird durchgereicht.
         """
-        job_config = config.jobs[job_name]
 
         async def operation(mark_not_cancellable: MarkNotCancellable) -> bool:
-            runner = JobRunner(
-                job_name,
-                job_config,
-                lock_dir=self.lock_dir,
-                log_level=config.global_.log_level,
-                log_base_dir=self.log_base_dir,
-                on_backup_success=self._on_backup_success,
-                is_known_repository=self._is_known_repository,
-                on_rclone_success=self._on_rclone_success,
-                on_operational_complete=mark_not_cancellable,
-                run_history_service=self._run_history_service,
-                run_id=run_id if self._run_history_service is not None else None,
-                lock_retry_count=config.global_.lock_retry_count,
-                lock_retry_delay=config.global_.lock_retry_delay,
-            )
+            runner = self._runner(config, job_name, run_id, mark_not_cancellable)
             try:
                 success = await runner.run_workflow(workflow_name)
             except asyncio.CancelledError:
@@ -857,24 +870,9 @@ class CronScheduler:
         JobAlreadyRunningError. Unerwartete Fehler werden vom JobRunner selbst
         behandelt; CancelledError wird durchgereicht.
         """
-        job_config = config.jobs[job_name]
 
         async def operation(mark_not_cancellable: MarkNotCancellable) -> bool:
-            runner = JobRunner(
-                job_name,
-                job_config,
-                lock_dir=self.lock_dir,
-                log_level=config.global_.log_level,
-                log_base_dir=self.log_base_dir,
-                on_backup_success=self._on_backup_success,
-                is_known_repository=self._is_known_repository,
-                on_rclone_success=self._on_rclone_success,
-                on_operational_complete=mark_not_cancellable,
-                run_history_service=self._run_history_service,
-                run_id=run_id if self._run_history_service is not None else None,
-                lock_retry_count=config.global_.lock_retry_count,
-                lock_retry_delay=config.global_.lock_retry_delay,
-            )
+            runner = self._runner(config, job_name, run_id, mark_not_cancellable)
             try:
                 success = await runner.run_step(f"rclone.{rclone_name}")
             except asyncio.CancelledError:

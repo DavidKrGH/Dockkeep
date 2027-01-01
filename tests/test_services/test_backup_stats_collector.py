@@ -830,5 +830,6 @@ def test_is_known_repository_follows_recorded_locations(tmp_path: Path) -> None:
 
 def test_is_known_repository_treats_unreadable_cache_as_unknown() -> None:
     store = MagicMock()
-    store.resolve_location.side_effect = sqlite3.OperationalError("database is locked")
+    store.requires_existing_repository.side_effect = sqlite3.OperationalError("database is locked")
+    assert BackupStatsCollector(MagicMock(), store).is_known_repository("rclone:Dav:/repo")
     assert BackupStatsCollector(MagicMock(), store).is_known_repository("/backups/repo") is False

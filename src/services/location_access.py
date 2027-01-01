@@ -277,13 +277,15 @@ class LocationAccessService:
         config = self._config_service.load_active_config()
         configured = configured_locations(config)
         for key, location in configured.items():
-            if location.backups and unread_location_token(key) == token:
+            if unread_location_token(key) == token and self._is_repository(location):
                 return self._access(config, configured, key, entered)
         raise NotFoundServiceError("Repository location is not part of the configuration")
 
-    def for_rclone_target(self, job_name: str, task_name: str) -> LocationAccess | None:
+    def for_rclone_target(
+        self, job_name: str, task_name: str, *, config: ResolvedAppConfig | None = None
+    ) -> LocationAccess | None:
         """Resolve the target of an Rclone task, None if it holds ordinary files."""
-        for access in self.readable_locations():
+        for access in self.locations(config=config).values():
             if LocationUser(LocationRole.RCLONE_TARGET, job_name, task_name) in access.users:
                 return access
         return None
@@ -296,15 +298,14 @@ class LocationAccessService:
         """
         return list(self.locations().values())
 
-    def locations(self, stored_keys: Iterable[str] = ()) -> dict[str, LocationAccess]:
+    def locations(
+        self, stored_keys: Iterable[str] = (), *, config: ResolvedAppConfig | None = None
+    ) -> dict[str, LocationAccess]:
         """Map the readable locations and those in ``stored_keys``, keyed by location key."""
-        config = self._config_service.load_active_config()
+        if config is None:
+            config = self._config_service.load_active_config()
         configured = configured_locations(config)
-        readable = [
-            key
-            for key, location in configured.items()
-            if location.backups or self._resolve(key) is not None
-        ]
+        readable = [key for key, location in configured.items() if self._is_repository(location)]
         return {
             key: self._access(config, configured, key, None)
             for key in dict.fromkeys([*readable, *stored_keys])
@@ -399,6 +400,12 @@ class LocationAccessService:
             if stored is not None and stored["repository_id"] == repository_id:
                 donors.update(location.backups)
         return tuple(sorted(donors))
+
+    def _is_repository(self, location: ConfiguredLocation) -> bool:
+        # Pending v1.2.0 aliases need a way to be refreshed even without a donor.
+        return bool(location.backups) or (
+            self._store is not None and self._store.requires_existing_repository(location.key)
+        )
 
     def _resolve(self, key: str) -> dict[str, object] | None:
         return self._store.resolve_location(key) if self._store is not None else None

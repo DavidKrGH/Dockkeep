@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import TypedDict
 from urllib.parse import urlencode
@@ -639,7 +640,7 @@ class RunService:
     ) -> bool:
         job = config.jobs[parsed.job]
         on_success = (
-            self._stats_collector.collect_and_store_async
+            partial(self._stats_collector.collect_and_store_async, config=config)
             if self._stats_collector is not None
             else None
         )
@@ -657,7 +658,7 @@ class RunService:
                 else None
             ),
             on_rclone_success=(
-                self._stats_collector.collect_rclone_target_async
+                partial(self._stats_collector.collect_rclone_target_async, config=config)
                 if self._stats_collector is not None
                 else None
             ),

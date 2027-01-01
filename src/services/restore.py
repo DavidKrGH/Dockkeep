@@ -34,7 +34,12 @@ from ..utils.restic import resolve_env
 from .appdata_schema import connect_appdata_db, parse_appdata_datetime, utc_rfc3339
 from .config import ConfigService, get_job_or_raise
 from .errors import ConfigServiceError, NotFoundServiceError, ServiceError
-from .location_access import RESTIC_WRONG_PASSWORD, LocationAccess, access_for_backup
+from .location_access import (
+    RESTIC_WRONG_PASSWORD,
+    LocationAccess,
+    LocationAccessService,
+    access_for_backup,
+)
 from .output import limit_output
 from .run_history import appdata_retention_count, appdata_retention_days, default_appdata_db_path
 from .run_manager import RunKind, RunManager, RunOrigin, RunRecord, RunStatus
@@ -362,11 +367,13 @@ class RestoreService:
         registry: RestoreRegistry,
         run_manager: RunManager,
         *,
+        location_access: LocationAccessService | None = None,
         restore_base_dir: Path | None = None,
         lock_dir: Path | None = None,
         log_base_dir: Path | None = None,
     ) -> None:
         self._config_service = config_service
+        self._location_access = location_access
         self._registry = registry
         self._run_manager = run_manager
         self._restore_base_dir = _resolve_restore_base(
@@ -406,6 +413,7 @@ class RestoreService:
         )
         command = _build_restore_command(access, request, dry_run=True)
         result = await _run_restore_command(
+            location_access=self._location_access,
             command=command,
             access=access,
             job_name=request.job,
@@ -697,6 +705,7 @@ class RestoreService:
         try:
             command = _build_restore_command(access, request, dry_run=dry_run)
             result = await _run_locked_restore(
+                location_access=self._location_access,
                 command=command,
                 access=access,
                 request=request,
@@ -817,6 +826,7 @@ async def _run_locked_restore(
     lock_dir: Path,
     log_base_dir: Path,
     restore_base_dir: Path,
+    location_access: LocationAccessService | None = None,
 ) -> _RestoreRunResult:
     resources = {
         resource_for_repository(access.repository),
@@ -832,6 +842,7 @@ async def _run_locked_restore(
             started_at=datetime.now(timezone.utc),
         )
         return await _run_restore_command(
+            location_access=location_access,
             command=command,
             access=access,
             job_name=request.job,
@@ -849,6 +860,7 @@ async def _run_restore_command(
     log_level: str,
     log_base_dir: Path,
     restore_base_dir: Path,
+    location_access: LocationAccessService | None = None,
 ) -> _RestoreRunResult:
     job_logger = setup_job_logger(job_name, log_level=log_level, log_base_dir=log_base_dir)
     job_logger.info(
@@ -869,7 +881,7 @@ async def _run_restore_command(
             job_logger.error("restic restore target rejected: %s", output)
             return _RestoreRunResult(False, output, truncated, output)
     try:
-        _candidate, result = await access.open(
+        candidate, result = await access.open(
             lambda item: _run_restic_restore(command, access.backup_config(item), job_logger),
             lambda value: value.wrong_password,
         )
@@ -877,6 +889,12 @@ async def _run_restore_command(
         job_logger.error("%s", exc.message)
         return _RestoreRunResult(False, exc.message, False, exc.message)
     if result.ok:
+        if location_access is not None and access.location_id is not None:
+            try:
+                await asyncio.to_thread(location_access.remember_accepted, access, candidate)
+            except Exception:
+                # Exceptions from the credential store must never reach the job log.
+                job_logger.warning("Could not save the password reference for this location")
         job_logger.info("── RESTORE COMPLETED")
     return result
 

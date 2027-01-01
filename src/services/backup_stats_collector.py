@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from typing import Any, TypeVar
 
 from ..core.job_runner import BackupRunStatsContext
-from ..core.repository_locations import is_rclone_repository
-from ..models.resolved_config import ResolvedBackupConfig
+from ..core.repository_locations import configured_locations, is_rclone_repository
+from ..models.resolved_config import ResolvedAppConfig, ResolvedBackupConfig
 from ..utils.timeouts import env_timeout
 from .async_bridge import run_sync
 from .errors import ConfigServiceError, ServiceError
@@ -86,14 +86,14 @@ class BackupStatsCollector:
     def is_known_repository(self, repository: str) -> bool:
         """Return whether a repository was recorded at this location before.
 
-        An unreadable cache must not block backups, so it counts as unknown.
+        If migration or lookup fails, never initialize a possibly known remote.
         """
         try:
             key = repository_location_key_for_display(repository)
-            return self._store.resolve_location(key) is not None
+            return self._store.requires_existing_repository(key)
         except Exception:
             logger.warning("Could not look up repository location", exc_info=True)
-            return False
+            return is_rclone_repository(repository)
 
     def collect_and_store(
         self,
@@ -117,14 +117,18 @@ class BackupStatsCollector:
         job: str,
         backup: str,
         context: BackupRunStatsContext | None = None,
+        *,
+        config: ResolvedAppConfig | None = None,
     ) -> dict[str, object] | None:
         try:
-            return await self._collect(job, backup, context=context)
+            return await self._collect(job, backup, context=context, config=config)
         except Exception:
             logger.warning("Stats collection failed for %s.%s", job, backup, exc_info=True)
             return None
 
-    async def collect_rclone_target_async(self, job: str, task: str) -> None:
+    async def collect_rclone_target_async(
+        self, job: str, task: str, *, config: ResolvedAppConfig | None = None
+    ) -> None:
         """Read the snapshot list at the target of a finished Rclone task.
 
         Targets with ordinary files are skipped.
@@ -134,11 +138,15 @@ class BackupStatsCollector:
         """
         if self._location_access is None:
             return
-        access = await self._store_call(self._location_access.for_rclone_target, job, task)
+        access = await self._store_call(
+            self._location_access.for_rclone_target, job, task, config=config
+        )
         if access is not None:
-            await self.read_location_async(access)
+            await self.read_location_async(access, config=config)
 
-    async def read_location_async(self, access: LocationAccess) -> str:
+    async def read_location_async(
+        self, access: LocationAccess, *, config: ResolvedAppConfig | None = None
+    ) -> str:
         """Read the snapshot list of one location from that location and store it.
 
         Sizes are only read where a backup writes to. Nothing is stored unless
@@ -183,6 +191,7 @@ class BackupStatsCollector:
             access.job,
             access.name,
             context=None,
+            config=config,
             read=_LocationRead(
                 backup_config=access.backup_config(candidate),
                 backend_repository_id=backend_repository_id,
@@ -204,6 +213,7 @@ class BackupStatsCollector:
         *,
         context: BackupRunStatsContext | None,
         read: _LocationRead | None = None,
+        config: ResolvedAppConfig | None = None,
     ) -> dict[str, object] | None:
         timeout = read.timeout if read is not None else self._timeout
         trigger_kind = context.trigger_kind if context is not None else "refresh"
@@ -216,6 +226,10 @@ class BackupStatsCollector:
             )
             return None
 
+        options = _read_options(read)
+        if read is None and config is not None:
+            options["backup_config"] = config.jobs[job].backup[backup]
+
         backend_repository_id = (
             read.backend_repository_id
             if read is not None
@@ -224,6 +238,7 @@ class BackupStatsCollector:
                 backup,
                 timeout=timeout,
                 timeout_env_hint=STATS_TIMEOUT_ENV,
+                **options,
             )
         )
         if backend_repository_id is None:
@@ -250,7 +265,7 @@ class BackupStatsCollector:
                 mode="raw-data",
                 timeout=timeout,
                 timeout_env_hint=STATS_TIMEOUT_ENV,
-                **_read_options(read),
+                **options,
             )
             stats_payload = self._stats_payload(job, backup, stats_result)
             if isinstance(stats_result, dict):
@@ -264,7 +279,7 @@ class BackupStatsCollector:
                 latest=latest_limit,
                 timeout=timeout,
                 timeout_env_hint=STATS_TIMEOUT_ENV,
-                **_read_options(read),
+                **options,
             )
         raw_snaps: list[object] = []
         snapshots_query_ok = not collect_snapshots
@@ -335,6 +350,7 @@ class BackupStatsCollector:
                 latest=None,
                 timeout=self._timeout,
                 timeout_env_hint=STATS_TIMEOUT_ENV,
+                **options,
             )
             snapshots_query_ok = isinstance(snap_result, dict) and not snap_result.get("error")
             raw_snaps = []
@@ -355,6 +371,11 @@ class BackupStatsCollector:
                 protected_location_keys = await self._store_call(
                     self._repo_service.configured_repository_location_keys
                 )
+                # A run can finish after a reload. Protect both sets of locations.
+                if config is not None:
+                    protected_location_keys = protected_location_keys.union(
+                        configured_locations(config)
+                    )
             except ConfigServiceError:
                 protected_location_keys = None
                 logger.warning(

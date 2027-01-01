@@ -11,6 +11,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -22,11 +23,14 @@ from fastapi.testclient import TestClient
 from src.core.job_runner import JobRunner
 from src.core.subprocesses import CommandResult, StreamedCommandResult
 from src.gui.app import create_app
+from src.scheduler.cron import CronScheduler
 from src.services.errors import ServiceError
+from src.services.location_access import CredentialInput
+from src.services.location_migration import LOCATION_STATE_META_PREFIX, MIGRATION_KEY
 
 LOCAL = "/backups/App"
 OFFSITE = "rclone:Dav:/R/App"
-OFFSITE_KEY = "rclone:Dav:R/App"
+OFFSITE_KEY = OFFSITE
 SECRET = "job-secret-value"
 
 CONFIG = f"""
@@ -298,13 +302,12 @@ def test_remote_used_only_by_a_backup_keeps_locks_and_size(world: World) -> None
 
 def test_backup_repository_that_is_also_a_target_is_read_once_without_lock(world: World) -> None:
     world.configure(
-        CONFIG + '[jobs.Up.backup.Dav]\nrepository = "rclone:Dav:R/App"\n'
+        CONFIG + '[jobs.Up.backup.Dav]\nrepository = "rclone:Dav:/R/App"\n'
         f'sources = ["/data"]\npassword = "{SECRET}"\n'
     )
-    world.restic.repos["rclone:Dav:R/App"] = Repo(["a"])
     world.refresh_page()
 
-    commands = world.restic.commands("rclone:Dav:R/App")
+    commands = world.restic.commands("rclone:Dav:/R/App")
     assert [argv[3:5] for argv in commands] == [
         ["--no-lock", "cat"],
         ["--no-lock", "stats"],
@@ -481,7 +484,7 @@ def test_inactive_location_is_refreshed_alone_and_can_be_merged(world: World) ->
     world.post(f"{world.url()}/refresh")
     assert all("--no-lock" in argv for argv in world.restic.commands(OFFSITE))
 
-    target = world.location("rclone:Dav:New")
+    target = world.location("rclone:Dav:/New")
     assert target is not None
     merged = world.post(
         f"{world.url()}/merge",
@@ -490,7 +493,7 @@ def test_inactive_location_is_refreshed_alone_and_can_be_merged(world: World) ->
     )
     assert merged.headers["HX-Redirect"] == "/repositories"
     assert world.location(OFFSITE_KEY) is None
-    assert world.snapshots("rclone:Dav:New") == ["c"]
+    assert world.snapshots("rclone:Dav:/New") == ["c"]
 
 
 def test_merge_reports_a_target_that_cannot_be_read_again(world: World) -> None:
@@ -683,14 +686,14 @@ def test_failed_read_keeps_the_upload_successful_and_is_in_the_job_log(world: Wo
 def test_workflow_reads_successful_uploads_even_if_another_step_fails(world: World) -> None:
     second = '[jobs.App.rclone.Second]\nsource = "/backups/App"\ntarget = "Dav:/Second"\n'
     # Zweite Aufgabe mit demselben Ziel: Es wird trotzdem nur einmal gelesen.
-    second += '[jobs.App.rclone.Third]\nsource = "/backups/App"\ntarget = "Dav:R/App"\n'
+    second += '[jobs.App.rclone.Third]\nsource = "/backups/App"\ntarget = "Dav:/R/App"\n'
     steps = ["backup.Main", "rclone.Main", "rclone.Second", "rclone.Third"]
     world.configure(
         CONFIG + second + f"[jobs.App.workflow.All]\ncontinue_on_error = true\n"
         f"steps = {json.dumps(steps)}\n"
     )
 
-    results = {"Dav:/R/App": True, "Dav:R/App": True, "Dav:/Second": False}
+    results = {"Dav:/R/App": True, "Dav:/Second": False}
     assert _run(world, steps=steps, results=results, dry_run=False) is False
 
     assert world.snapshots() == ["a"]
@@ -713,3 +716,396 @@ def test_copy_is_never_a_startable_task(world: World) -> None:
     assert list(config.jobs["App"].backup) == ["Main"]
     with pytest.raises(ServiceError):
         asyncio.run(world.services.run_service.start_run("App", "backup.Offsite"))
+
+
+def test_upload_observes_absolute_path_even_with_relative_backup(world: World) -> None:
+    # On a local or SFTP remote, /R/App and R/App can be different repositories.
+    relative = "rclone:Dav:R/App"
+    world.restic.repos[relative] = Repo([], repository_id="other-repository")
+    world.configure(
+        CONFIG + f'\n[jobs.App.backup.Other]\nrepository = "{relative}"\n'
+        f'sources = ["/data"]\npassword = "{SECRET}"\n'
+    )
+    asyncio.run(world.services.backup_stats_collector.collect_rclone_target_async("App", "Main"))
+    assert [argv[2] for argv, _, _ in world.restic.calls] == [OFFSITE, OFFSITE]
+
+
+def test_workflow_observes_both_remote_paths(world: World) -> None:
+    relative = "rclone:Dav:R/App"
+    world.restic.repos[relative] = Repo(["b"], repository_id="other")
+    steps = ["rclone.Main", "rclone.Relative"]
+    world.configure(
+        CONFIG + '[jobs.App.rclone.Relative]\nsource = "/backups/App"\ntarget = "Dav:R/App"\n'
+        f"[jobs.App.workflow.All]\nsteps = {json.dumps(steps)}\n"
+    )
+    assert _run(world, steps=steps, results={"Dav:/R/App": True, "Dav:R/App": True}, dry_run=False)
+    for refresh in (False, True):
+        if refresh:
+            world.refresh_page()
+        assert world.snapshots() == ["a"]
+        assert world.snapshots(relative) == ["b"]
+        assert world.url() != world.url(relative)
+
+
+def _location_id(world: World) -> str:
+    return world.url().rsplit("/", 1)[1]
+
+
+@pytest.mark.parametrize("operation", ["preview", "dry_run", "restore"])
+@pytest.mark.parametrize("mode", ["password_env", "password_file", "password"])
+def test_restore_remembers_only_reusable_credentials_for_next_refresh(
+    world: World, monkeypatch: pytest.MonkeyPatch, operation: str, mode: str
+) -> None:
+    world.refresh_page()
+    password = "previous-value"
+    world.restic.repos[OFFSITE].passwords = {password}
+    monkeypatch.setenv("COPY_PASSWORD", password)
+    file = world.root / "pw"
+    file.write_text(password)
+    value = {"password_env": "COPY_PASSWORD", "password_file": str(file)}.get(mode, password)
+    services = world.services
+    entry = CredentialInput(mode, value, "password", "")
+    access = services.repository_browser_service.location_access(_location_id(world), entry)
+
+    async def restore() -> None:
+        args = (access.job, access.name, "aaaaaaaa")
+        if operation == "preview":
+            result = await services.restore_service.preview_restore(
+                *args, mode="pattern", access=access
+            )
+            assert result.ok
+        else:
+            record = await services.restore_service.start_restore(
+                *args, mode="pattern", access=access, dry_run=operation == "dry_run"
+            )
+            run = await services.run_manager.join(record.restore_id)
+            assert run.status.value == "success"
+
+    asyncio.run(restore())
+    store = services.backup_artifact_store
+    state = store.location_state(OFFSITE_KEY)
+    assert password not in str(state)
+    if mode != "password":
+        assert state[mode] == value
+    assert ("HX-Redirect" in world.post(f"{world.url()}/refresh").headers) == (mode != "password")
+    world.post(f"{world.url()}/credentials/reset")
+    assert mode not in store.location_state(OFFSITE_KEY)
+
+
+def test_failed_cancelled_and_direct_restore_preserve_existing_state(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.refresh_page()
+    store = world.services.backup_artifact_store
+    store.update_location_state(OFFSITE_KEY, password_env="OLD", matched="location")
+    before = store.location_state(OFFSITE_KEY)
+    monkeypatch.setenv("NEW", "wrong")
+    entry = CredentialInput("password_env", "NEW", "password", "")
+    access = world.services.repository_browser_service.location_access(_location_id(world), entry)
+    preview = world.services.restore_service.preview_restore
+
+    async def run() -> None:
+        args = (access.job, access.name, "aaaaaaaa")
+        assert not (await preview(*args, mode="pattern", access=access)).ok
+        world.restic.repos[OFFSITE].error = "connection failed"
+        assert not (await preview(*args, mode="pattern", access=access)).ok
+        with patch("src.services.restore.stream_command", side_effect=asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError):
+                await preview(*args, mode="pattern", access=access)
+        local = store.location_state("local:/backups/App")
+        assert (await preview("App", "Main", "aaaaaaaa", mode="pattern")).ok
+        assert store.location_state("local:/backups/App") == local
+
+    asyncio.run(run())
+    assert store.location_state(OFFSITE_KEY) == before
+
+
+def test_restore_success_survives_reference_write_error(world: World) -> None:
+    world.refresh_page()
+    entry = CredentialInput("password_file", _password_file(world), "password", "")
+    access = world.services.repository_browser_service.location_access(_location_id(world), entry)
+    with patch(
+        "src.services.restore.LocationAccessService.remember_accepted",
+        side_effect=RuntimeError("sensitive info"),
+    ):
+        result = asyncio.run(
+            world.services.restore_service.preview_restore(
+                access.job, access.name, "aaaaaaaa", mode="pattern", access=access
+            )
+        )
+    assert result.ok
+    log = "".join(path.read_text() for path in (world.root / "log" / "App").rglob("*.log"))
+    assert "Could not save the password reference" in log
+    assert "sensitive info" not in log
+
+
+@pytest.mark.parametrize("rotation", ["overwrite", "replace", "delete", "unreadable"])
+@pytest.mark.parametrize("recursive", [False, True])
+def test_browse_rechecks_password_file_after_rotation(
+    world: World, rotation: str, recursive: bool
+) -> None:
+    world.refresh_page()
+    password_file = world.root / "restic.pw"
+    password_file.write_text(SECRET)
+    entry = _entry("password_file", str(password_file))
+    url = f"{world.url()}/snapshots/aaaaaaaa"
+    browse = f"{url}/browse?path=/"
+    assert (
+        "found.txt" in world.post(f"{url}/prefetch?path=/" if recursive else browse, **entry).text
+    )
+    world.restic.calls.clear()
+    assert "found.txt" in world.post(browse, **entry).text
+    assert not world.restic.calls
+    wrong = "x" * len(SECRET)
+    if rotation == "overwrite":
+        password_file.write_text(wrong)
+    elif rotation == "replace":
+        replacement = world.root / "replacement"
+        replacement.write_text(wrong)
+        replacement.replace(password_file)
+    elif rotation == "delete":
+        password_file.unlink()
+    else:
+        with patch("src.services.location_access.os.access", return_value=False):
+            assert "found.txt" not in world.post(browse, **entry).text
+        assert not world.services.repository_browser_service._browse_cache
+        return
+    response = world.post(browse, **entry)
+    assert "found.txt" not in response.text
+    if rotation != "delete":
+        assert "does not open" in response.text
+
+
+@pytest.mark.parametrize("recursive", [False, True])
+def test_rotation_during_ls_never_populates_the_new_scope(world: World, recursive: bool) -> None:
+    world.refresh_page()
+    path = Path(_password_file(world))
+    entry = _entry("password_file", str(path))
+    url = f"{world.url()}/snapshots/aaaaaaaa"
+
+    async def rotate(*args: Any, **kwargs: Any) -> StreamedCommandResult:
+        result = await world.restic.stream(*args, **kwargs)
+        path.write_text("invalid")
+        return result
+
+    with patch("src.services.repository_browser.stream_command", rotate):
+        view = world.post(f"{url}/{'prefetch' if recursive else 'browse'}?path=/", **entry)
+    assert "found.txt" not in view.text
+    assert "does not open" in world.post(f"{url}/browse?path=/", **entry).text
+    assert "password_file" not in world.services.backup_artifact_store.location_state(OFFSITE_KEY)
+
+
+def test_cached_list_never_confirms_credentials_and_job_password_changes_apply(
+    world: World,
+) -> None:
+    world.refresh_page()
+    url = f"{world.url()}/snapshots/aaaaaaaa/browse?path=/"
+    assert "found.txt" in world.post(url).text
+    store = world.services.backup_artifact_store
+    store.update_location_state(OFFSITE_KEY, rejected=True, matched=None)
+    world.restic.calls.clear()
+    assert "found.txt" in world.post(url).text
+    assert not world.restic.calls
+    assert store.location_state(OFFSITE_KEY)["rejected"]
+    world.configure(CONFIG.replace(SECRET, "changed"))
+    assert "found.txt" not in world.post(url).text
+    assert len(world.restic.calls) == 1
+
+
+def test_recursive_index_uses_winning_candidate_and_checks_saved_file(world: World) -> None:
+    world.refresh_page()
+    password_file = Path(_password_file(world))
+    store = world.services.backup_artifact_store
+    store.update_location_state(OFFSITE_KEY, password_file=str(password_file), matched="App.Main")
+    world.configure(CONFIG.replace(SECRET, "invalid"))
+    world.restic.calls.clear()
+    url = f"{world.url()}/snapshots/aaaaaaaa"
+    assert "found.txt" in world.post(f"{url}/prefetch?path=/").text
+    assert len(world.restic.calls) == 2
+    assert store.location_state(OFFSITE_KEY)["matched"] == "location"
+    assert "found.txt" in world.post(f"{url}/browse?path=/").text
+    assert len(world.restic.calls) == 2
+    password_file.write_text("invalid")
+    assert "found.txt" not in world.post(f"{url}/browse?path=/").text
+
+
+async def _run_task(world: World, selector: str, scheduled: bool) -> None:
+    services = world.services
+    if not scheduled:
+        record = await services.run_service.start_run(f"App.{selector}")
+        run = await services.run_manager.join(record.run_id)
+        assert run.status.value == "success"
+        return
+    config = services.config_service.load_active_config()
+    collector = services.backup_stats_collector
+    scheduler = CronScheduler(
+        config,
+        owner="gui",
+        lock_dir=world.root / "lock",
+        log_base_dir=world.root / "log",
+        history_db_path=services.backup_artifact_store.db_path,
+        on_backup_success=collector.collect_and_store_async,
+        on_rclone_success=collector.collect_rclone_target_async,
+    )
+    scheduler._run_manager = services.run_manager
+    kind, name = selector.split(".")
+    await getattr(scheduler, f"_run_{kind}")(config, "App", name)
+    (record,) = await services.run_manager.list()
+    run = await services.run_manager.join(record.run_id)
+    assert run.status.value == "success"
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("selector", ["rclone.Main", "workflow.All"])
+def test_config_edit_during_upload_does_not_redirect_read(
+    world: World, scheduled: bool, selector: str
+) -> None:
+    new_target = "rclone:Dav:/R/Other"
+    world.restic.repos[new_target] = Repo(["b"], repository_id="other-repository")
+    # The only password comes from a different job.
+    world.configure(
+        CONFIG.replace("App.backup", "Source.backup")
+        + '\n[jobs.App.workflow.All]\nsteps=["rclone.Main"]\n'
+    )
+
+    async def upload(task: Any) -> bool:
+        assert task.target == "Dav:/R/App"
+        edited = CONFIG.replace("Dav:/R/App", "Dav:/R/Other")
+        if selector == "workflow.All":
+            edited = edited.replace("App.rclone.Main", "App.rclone.Renamed")
+        world.configure(edited)
+        return True
+
+    with patch("src.core.workflow.RcloneExecutor") as executor:
+        executor.return_value.execute = upload
+        asyncio.run(_run_task(world, selector, scheduled))
+    assert [argv[2] for argv, _, _ in world.restic.calls] == [OFFSITE, OFFSITE]
+    assert world.snapshots() == ["a"]
+    world.restic.calls.clear()
+    world.refresh_page()
+    assert world.snapshots(new_target) == ["b"]
+    assert not world.restic.commands(OFFSITE)
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_config_edit_during_backup_preserves_stats_and_identity_reread(
+    world: World, scheduled: bool
+) -> None:
+    world.refresh_page()
+    world.restic.calls.clear()
+    world.restic.repos[LOCAL].repository_id = "replaced"
+    world.restic.repos["/new"] = Repo(["c"], repository_id="new")
+
+    async def backup(task: Any) -> bool:
+        assert task.repository == LOCAL
+        world.configure(CONFIG.replace(LOCAL, "/new"))
+        return True
+
+    with patch("src.core.workflow.BackupExecutor") as executor:
+        executor.return_value.execute = backup
+        executor.return_value.summary = None
+        asyncio.run(_run_task(world, "backup.Main", scheduled))
+    assert [argv[2] for argv, _, _ in world.restic.calls] == [LOCAL] * 4
+    commands = world.restic.commands(LOCAL)
+    assert [cmd[3] for cmd in commands] == ["cat", "stats", "snapshots", "snapshots"]
+    assert "--latest" in commands[2] and "--latest" not in commands[3]
+    world.refresh_page()
+    assert world.snapshots("local:/new") == ["c"]
+
+
+def test_overlapping_uploads_keep_independent_configurations(world: World) -> None:
+    other = "rclone:Dav:/R/Other"
+    world.restic.repos[other] = Repo(["b"], repository_id="other", passwords={"different"})
+
+    async def scenario() -> None:
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def upload(task: Any) -> bool:
+            if task.target == "Dav:/R/App":
+                started.set()
+                await finish.wait()
+            return True
+
+        with patch("src.core.workflow.RcloneExecutor") as executor:
+            executor.return_value.execute = upload
+            first = asyncio.create_task(_run_task(world, "rclone.Main", False))
+            await asyncio.wait_for(started.wait(), 5)
+            world.configure(
+                CONFIG.replace("Dav:/R/App", "Dav:/R/Other")
+                .replace(LOCAL, "/other")
+                .replace("App.rclone.Main", "App.rclone.Next")
+                .replace(SECRET, "different")
+            )
+            try:
+                await _run_task(world, "rclone.Next", False)
+            finally:
+                finish.set()
+                await first
+
+    asyncio.run(scenario())
+    assert world.snapshots(other) == ["b"]
+    assert world.snapshots() == ["a"]
+
+
+def test_upgrade_reads_both_configured_paths_without_sharing_password_reference(
+    world: World,
+) -> None:
+    relative = "rclone:Dav:R/App"
+    world.refresh_page()
+    old_url = world.url()
+    store = world.services.backup_artifact_store
+    entry = _entry("password_file", _password_file(world))
+    assert "HX-Redirect" in world.post(f"{old_url}/refresh", **entry).headers
+    with closing(store.connect()) as conn:
+        conn.execute(
+            "UPDATE repository_locations SET repository_location_key=? "
+            "WHERE repository_location_key=?",
+            (relative, OFFSITE),
+        )
+        conn.execute(
+            "UPDATE appdata_meta SET key=? WHERE key=?",
+            (LOCATION_STATE_META_PREFIX + relative, LOCATION_STATE_META_PREFIX + OFFSITE),
+        )
+        conn.execute("DELETE FROM appdata_meta WHERE key=?", (MIGRATION_KEY,))
+    world.configure(
+        CONFIG + '[jobs.App.backup.Other]\nrepository="rclone:Dav:R/App"\n'
+        'sources=["/data"]\npassword="different"\n'
+    )
+    world.restic.repos[relative] = Repo(["c"], {"different"}, "other")
+    assert world.services.backup_stats_collector.is_known_repository(relative)
+    assert world.location(relative) is None
+    world.restic.calls.clear()
+    world.refresh_page()
+    assert world.url() == old_url
+    assert world.snapshots() == ["a"]
+    assert world.snapshots(relative) == ["c"]
+    assert "password_file" in store.location_state(OFFSITE)
+    assert "password_file" not in store.location_state(relative)
+    assert all(
+        env["RESTIC_PASSWORD"] == "different"
+        for argv, env, _ in world.restic.calls
+        if argv[2] == relative
+    )
+
+
+def test_retention_protects_locations_from_both_configurations(world: World) -> None:
+    store = world.services.backup_artifact_store
+    before = world.services.config_service.load_active_config()
+    for path in ["App", "New", *(f"inactive{i}" for i in range(11))]:
+        key = f"rclone:Dav:/R/{path}"
+        store.resolve_observed_location(
+            backend="restic",
+            backend_repository_id="repo-id",
+            repository_location_key=key,
+            display_repository=key,
+        )
+    world.configure(CONFIG.replace("Dav:/R/App", "Dav:/R/New"))
+    with patch.object(store, "_retention_count", 10):
+        asyncio.run(
+            world.services.backup_stats_collector.collect_rclone_target_async(
+                "App", "Main", config=before
+            )
+        )
+    assert world.location(OFFSITE) is not None
+    assert world.location("rclone:Dav:/R/New") is not None
+    assert world.location("rclone:Dav:/R/inactive0") is None

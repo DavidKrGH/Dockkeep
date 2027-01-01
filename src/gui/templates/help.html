@@ -429,10 +429,27 @@
       of its own: only reading it shows which repository it holds. After that it joins the card of that repository.
     </p>
     <p class="help-copy">
+      <code>remote:backup</code> and <code>remote:/backup</code> are separate locations.
+      A leading slash can change the directory on local and SFTP remotes. The paths share a lock
+      because some remotes treat them as the same directory.
+    </p>
+    <p class="help-copy">
+      When upgrading from v1.2.0, Dockkeep backs up AppData and keeps existing history under the
+      recorded path. If both paths shared an entry, press <span class="help-label">Refresh</span>
+      to read each configured location separately. Re-enter any missing password reference.
+      Automatic initialization stays blocked for an unresolved path until Dockkeep reads a
+      repository there.
+    </p>
+    <p class="help-copy">
       Snapshot lists, sizes, and the growth chart come from Dockkeep's own cache, which is filled while jobs
       run: a successful backup records the new snapshot and repository size, a retention step reconciles the
       full snapshot list, a cleanup step records the size again. That is why the page stays fast and works
       without contacting the repository.
+    </p>
+    <p class="help-copy">
+      A run uses its starting configuration for the backup or upload and all subsequent statistics
+      and snapshot reads. A manual refresh uses the latest saved configuration. Restic reads password
+      files at the configured path each time.
     </p>
     <p class="help-copy">
       Every location has its own snapshot list. After each successful Rclone run, Dockkeep reads the list at the
@@ -460,9 +477,11 @@
       other. A password written directly into a job is never shown.
     </p>
     <p class="help-copy">
-      If you change the field, only your entry is used. A variable or file that works is remembered for this
-      location until you reset it. A password you type in is used for that one request only and is never stored,
-      so reading after an Rclone run cannot use it. Jobs are not affected by this field.
+      If you change the field, only your entry is used. After a successful live read, restore preview,
+      dry run or restore, Dockkeep remembers the variable name or file path for this location until
+      you reset it. A cached directory listing cannot confirm a password. Use
+      <span class="help-label">Refresh</span> to verify a changed password with Restic.
+      A typed password lasts for one request. The job configuration stays unchanged.
     </p>
     <p class="help-copy">
       A Restic repository can have several passwords, and Rclone copies them along. After a password change, the

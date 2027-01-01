@@ -6,6 +6,7 @@ derived from the configuration alone: it needs neither the database nor access
 to the paths, so it also works right after a reinstallation.
 """
 
+import posixpath
 from collections import defaultdict
 from dataclasses import dataclass
 from enum import StrEnum
@@ -57,8 +58,17 @@ class ConfiguredLocation:
 
 
 def location_key(repository: str) -> str:
-    """Return the canonical key of a repository location."""
-    return canonical_resource_id(repository, allow_direct_rclone=True)
+    """Keep absolute and relative remote paths distinct even when they share a lock."""
+    remote, separator, path = repository.partition(":")
+    if repository.startswith(RCLONE_REPOSITORY_PREFIX) and ":" in path:
+        remote, separator, path = path.partition(":")
+    if separator and remote and "/" not in remote:
+        path = path.replace("\\", "/")
+        if path.startswith("/"):
+            path = "/" + path.lstrip("/")
+        normalized = posixpath.normpath(path)
+        return f"rclone:{remote}:{'' if normalized == '.' else normalized}"
+    return canonical_resource_id(repository)
 
 
 def is_rclone_repository(repository: str) -> bool:
@@ -75,9 +85,7 @@ def repository_for_rclone_endpoint(endpoint: str) -> str:
 
 def endpoint_is_repository(endpoint: str, repository: str) -> bool:
     """Return whether an Rclone endpoint and a backup repository are the same place."""
-    return canonical_resource_id(endpoint, allow_direct_rclone=True) == canonical_resource_id(
-        repository, allow_direct_rclone=False
-    )
+    return location_key(endpoint) == location_key(repository)
 
 
 def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocation]:

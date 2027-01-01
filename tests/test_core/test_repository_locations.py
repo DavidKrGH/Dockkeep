@@ -1,10 +1,12 @@
 """Mapping of repository locations across backups and Rclone tasks."""
 
+from src.core.locking import resource_for_rclone_endpoint, resource_for_repository
 from src.core.repository_locations import (
     LocationRole,
     LocationUser,
     configured_locations,
     endpoint_is_repository,
+    location_key,
 )
 from tests.config_builders import raw_backup_task, raw_rclone_task, resolved_app_config
 
@@ -20,17 +22,17 @@ def test_same_location_of_several_jobs_appears_once_with_every_role() -> None:
                 "backup": {"Main": raw_backup_task(repository="/backups/App")},
                 "rclone": {"Main": raw_rclone_task(source="/backups/App/", target="Dav:/R/App")},
             },
-            "Direct": {"backup": {"Up": raw_backup_task(repository="rclone:Dav:R/App")}},
+            "Direct": {"backup": {"Up": raw_backup_task(repository="rclone:Dav:/R/App")}},
         }
     )
 
-    assert set(locations) == {"local:/backups/App", "rclone:Dav:R/App"}
+    assert set(locations) == {"local:/backups/App", "rclone:Dav:/R/App"}
     # Backup und Rclone-Aufgabe heissen gleich und bleiben trotzdem unterscheidbar.
     assert locations["local:/backups/App"].users == (
         LocationUser(LocationRole.BACKUP, "App", "Main"),
         LocationUser(LocationRole.RCLONE_SOURCE, "App", "Main"),
     )
-    assert locations["rclone:Dav:R/App"].users == (
+    assert locations["rclone:Dav:/R/App"].users == (
         LocationUser(LocationRole.BACKUP, "Direct", "Up"),
         LocationUser(LocationRole.RCLONE_TARGET, "App", "Main"),
     )
@@ -62,5 +64,18 @@ def test_password_backups_prefer_own_then_same_job_then_nearest() -> None:
 
 def test_endpoint_comparison_does_not_need_existing_paths() -> None:
     assert endpoint_is_repository("/missing/x/../repo", "/missing/repo")
-    assert endpoint_is_repository("Dav:/a", "rclone:Dav:a")
+    assert endpoint_is_repository("Dav:/a", "rclone:Dav:/a")
+    assert not endpoint_is_repository("Dav:/a", "rclone:Dav:a")
     assert not endpoint_is_repository("Dav:/a", "/a")
+
+
+def test_remote_locations_are_distinct_but_share_a_lock() -> None:
+    for path in ("backup", "backup/data", ""):
+        relative, absolute = f"remote:{path}", f"remote:/{path}"
+        assert location_key(relative) == f"rclone:{relative}"
+        assert location_key(absolute) == f"rclone:{absolute}"
+        assert resource_for_rclone_endpoint(relative) == resource_for_repository(
+            f"rclone:{absolute}"
+        )
+    assert location_key("rclone:remote:/backup/") == "rclone:remote:/backup"
+    assert location_key("remote:/backup/./data") == "rclone:remote:/backup/data"
