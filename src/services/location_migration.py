@@ -12,6 +12,7 @@ MIGRATION_KEY = "rclone_location_keys_v2"
 LOCATION_STATE_META_PREFIX = "repository_location_state:"
 PENDING_PREFIX = "repository_location_pending:"
 ORPHAN_PREFIX = "repository_location_unassigned:"
+BACKUP_SUFFIX = ".pre-location.bak"
 
 
 def migration_done(conn: sqlite3.Connection) -> bool:
@@ -21,11 +22,11 @@ def migration_done(conn: sqlite3.Connection) -> bool:
     )
 
 
-def _backup(conn: sqlite3.Connection) -> None:
+def _backup(conn: sqlite3.Connection) -> Path | None:
     """Hold the writer reservation, but use a separate reader for SQLite's backup API."""
     filename = conn.execute("PRAGMA database_list").fetchone()[2]
     if not filename:  # In-memory database
-        return
+        return None
     path = Path(filename)
     with tempfile.NamedTemporaryFile(
         dir=path.parent, prefix=f"{path.name}.pre-location-", suffix=".tmp", delete=False
@@ -37,23 +38,28 @@ def _backup(conn: sqlite3.Connection) -> None:
             closing(sqlite3.connect(temporary)) as backup,
         ):
             reader.backup(backup)
-        # Publish only complete backups and never overwrite an earlier one.
-        temporary.with_suffix(".bak").hardlink_to(temporary)
+        # One fixed name: a retry replaces the copy of a failed attempt, which was rolled back.
+        return temporary.replace(path.with_name(path.name + BACKUP_SUFFIX))
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def _variants(old: str) -> set[str]:
+def _variants(key: str) -> set[str]:
     """The old normalizer stripped leading slashes and mapped both roots to '/'."""
-    prefix, path = old.removeprefix("rclone:").split(":", 1)
+    prefix, path = key.removeprefix("rclone:").split(":", 1)
     relative = path.lstrip("/")
     return {f"rclone:{prefix}:{relative}", f"rclone:{prefix}:/{relative}"}
 
 
-def migrate_locations(conn: sqlite3.Connection) -> None:
-    """Called under BEGIN IMMEDIATE. No backend probes or new identities here."""
+def migrate_locations(conn: sqlite3.Connection) -> Path | None:
+    """Called under BEGIN IMMEDIATE. No backend probes or new identities here.
+
+    Returns:
+        The safety copy, which the caller deletes after the commit. None if
+        there was nothing to migrate.
+    """
     if migration_done(conn):  # Another process may have upgraded while we waited.
-        return
+        return None
     moves: dict[str, str] = {}
     for old, display in conn.execute(
         "SELECT repository_location_key, display_repository FROM repository_locations"
@@ -83,8 +89,9 @@ def migrate_locations(conn: sqlite3.Connection) -> None:
     # without copying credentials, snapshot associations or repository IDs.
     pending = set[str]()
     for old in sources:
-        pending.update(_variants(old))
-    _backup(conn)
+        # The old key of a remote with "/" in its options repeats the prefix.
+        pending.update(_variants(moves.get(old) or location_key(old.removeprefix("rclone:"))))
+    backup = _backup(conn) if sources else None
     for old, new in moves.items():
         if old != new:
             conn.execute(
@@ -107,3 +114,4 @@ def migrate_locations(conn: sqlite3.Connection) -> None:
         [(PENDING_PREFIX + key,) for key in pending - destinations],
     )
     conn.execute("INSERT INTO appdata_meta (key, value) VALUES (?, '1')", (MIGRATION_KEY,))
+    return backup

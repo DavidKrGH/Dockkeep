@@ -62,7 +62,8 @@ def location_key(repository: str) -> str:
     remote, separator, path = repository.partition(":")
     if repository.startswith(RCLONE_REPOSITORY_PREFIX) and ":" in path:
         remote, separator, path = path.partition(":")
-    if separator and remote and "/" not in remote:
+    # Options in a Restic remote may contain "/", e.g. rclone:nas,key_file=/id:/backup.
+    if separator and remote and (is_rclone_repository(repository) or "/" not in remote):
         path = path.replace("\\", "/")
         if path.startswith("/"):
             path = "/" + path.lstrip("/")
@@ -84,8 +85,14 @@ def repository_for_rclone_endpoint(endpoint: str) -> str:
 
 
 def endpoint_is_repository(endpoint: str, repository: str) -> bool:
-    """Return whether an Rclone endpoint and a backup repository are the same place."""
-    return location_key(endpoint) == location_key(repository)
+    """Return whether an Rclone endpoint and a backup repository may be the same place.
+
+    This decides whether a deleting sync is checked. Some remotes treat "path"
+    and "/path" as the same directory, so both count as the same, as for locks.
+    """
+    return canonical_resource_id(endpoint, allow_direct_rclone=True) == canonical_resource_id(
+        repository, allow_direct_rclone=False
+    )
 
 
 def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocation]:

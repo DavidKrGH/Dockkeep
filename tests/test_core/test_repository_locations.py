@@ -65,7 +65,8 @@ def test_password_backups_prefer_own_then_same_job_then_nearest() -> None:
 def test_endpoint_comparison_does_not_need_existing_paths() -> None:
     assert endpoint_is_repository("/missing/x/../repo", "/missing/repo")
     assert endpoint_is_repository("Dav:/a", "rclone:Dav:/a")
-    assert not endpoint_is_repository("Dav:/a", "rclone:Dav:a")
+    # Possible aliases must keep the protection against a deleting sync.
+    assert endpoint_is_repository("Dav:/a", "rclone:Dav:a")
     assert not endpoint_is_repository("Dav:/a", "/a")
 
 
@@ -77,5 +78,8 @@ def test_remote_locations_are_distinct_but_share_a_lock() -> None:
         assert resource_for_rclone_endpoint(relative) == resource_for_repository(
             f"rclone:{absolute}"
         )
+    options = "rclone:nas,key_file=/config/id:"
+    assert location_key(f"{options}/backup/") == f"{options}/backup"
+    assert location_key(f"{options}backup") == f"{options}backup"
     assert location_key("rclone:remote:/backup/") == "rclone:remote:/backup"
     assert location_key("remote:/backup/./data") == "rclone:remote:/backup/data"

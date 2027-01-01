@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .location_migration import MIGRATION_KEY, migrate_locations, migration_done
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_GENERATION_KEY = "schema_generation"
 SCHEMA_GENERATION = "run_mode_v1"
@@ -229,7 +232,17 @@ def ensure_appdata_schema(conn: sqlite3.Connection) -> None:
             _reset_schema(conn)
         if not migration_done(conn):
             with _transaction(conn):
-                migrate_locations(conn)
+                backup = migrate_locations(conn)
+            if backup is not None:
+                _delete_migration_backup(backup)
+
+
+def _delete_migration_backup(backup: Path) -> None:
+    """Delete the safety copy of a committed migration. A leftover copy is harmless."""
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not delete the migration backup %s", backup, exc_info=True)
 
 
 def _has_current_generation(conn: sqlite3.Connection) -> bool:

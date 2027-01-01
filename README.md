@@ -1193,14 +1193,22 @@ docker compose pull
 docker compose up -d
 ```
 
-**Upgrading from v1.2.0.** Stop instances running the old version before opening
-the same AppData with the new one. Allow enough space for a second copy of the
-database. On first open, Dockkeep uses SQLite's backup API to save a consistent
-`appdata.db.pre-location-*.bak` alongside the database, including committed WAL
-data. Keep this copy private. The location update runs once in a transaction.
-It keeps the schema generation, run history, IDs, statistics, snapshot links
-and password references with their recorded paths. A conflict or failed backup
-stops the upgrade and leaves the original data unchanged.
+**Upgrading from v1.2.0 or earlier.** Back up the AppData directory first, with Dockkeep
+stopped so that the copy is complete. To return to the old version later, restore
+this copy:
+
+```bash
+docker compose stop
+sudo cp -a ./appdata ./appdata-backup
+```
+
+Never open the same AppData with the old and the new version at the same time.
+On first start, Dockkeep updates stored Rclone locations once, in a transaction.
+It keeps run history, IDs, statistics, snapshot links and password references with
+their recorded paths. While it runs, a temporary copy `appdata.db.pre-location.bak`
+needs as much space as the database. Dockkeep deletes it after a successful update.
+If the update fails, the original data stays unchanged and the copy is kept.
+Installations without Rclone locations need neither the update nor the copy.
 
 If v1.2.0 combined two paths, only the last recorded spelling is available.
 Dockkeep keeps the history there. It cannot reconstruct which observations
