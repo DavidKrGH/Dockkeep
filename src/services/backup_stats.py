@@ -1,12 +1,14 @@
 """Aggregated backup statistics for the GUI charts."""
 
+import asyncio
 import json
 import logging
 from typing import Any
 
 from .backup_stats_collector import BackupStatsCollector
 from .config import ConfigService
-from .errors import ConfigServiceError
+from .errors import ConfigServiceError, ServiceError
+from .location_access import CredentialInput, LocationAccessService
 from .repository_artifact_store import (
     RepositoryArtifactStore,
     repository_location_key_for_display,
@@ -23,7 +25,9 @@ class BackupStatsService:
         store: RepositoryArtifactStore | None = None,
         collector: BackupStatsCollector | None = None,
         config_service: ConfigService | None = None,
+        location_access: LocationAccessService | None = None,
     ) -> None:
+        self._location_access = location_access
         self._store = store
         self._collector = collector
         self._config_service = config_service
@@ -96,15 +100,37 @@ class BackupStatsService:
             "snapshots": snapshots,
         }
 
-    async def refresh_backup_stats(self, job: str, backup: str) -> dict[str, object] | None:
-        """Trigger an explicit live stats collection and store refresh.
+    async def refresh_location(
+        self, location_id: str, entered: CredentialInput | None = None
+    ) -> str:
+        """Read one stored location again, whether or not a job uses it.
 
         Returns:
-            Collected stats dict, or None if no collector is configured.
+            The location ID, which changes if another repository was found there.
+
+        Raises:
+            ServiceError: If the location is unknown or could not be read.
         """
-        if self._collector is None:
-            return None
-        return await self._collector.collect_and_store_async(job, backup)
+        collector, access = self._reader()
+        return await collector.read_location_async(
+            await asyncio.to_thread(access.for_location, location_id, entered)
+        )
+
+    async def refresh_unread_location(self, token: str, entered: CredentialInput | None) -> str:
+        """Read a configured location for the first time.
+
+        Raises:
+            ServiceError: If the location is not configured or could not be read.
+        """
+        collector, access = self._reader()
+        return await collector.read_location_async(
+            await asyncio.to_thread(access.for_unread_location, token, entered)
+        )
+
+    def _reader(self) -> tuple[BackupStatsCollector, LocationAccessService]:
+        if self._collector is None or self._location_access is None:
+            raise ServiceError("location_unavailable", "Locations cannot be read", 500)
+        return self._collector, self._location_access
 
     def get_all_backup_stats(self) -> list[dict[str, object]]:
         if self._store is None or self._config_service is None:
@@ -124,25 +150,29 @@ class BackupStatsService:
         return results
 
     async def refresh_all_backup_stats(self) -> None:
-        """Refresh live stats for every configured backup.
+        """Read every location a job uses, each one once.
 
-        Errors for individual backups are logged and isolated so that one
+        Errors for individual locations are logged and isolated so that one
         unreachable repository cannot abort the refresh of the others.
         """
-        if self._config_service is None:
+        if self._collector is None or self._location_access is None:
             return
         try:
-            config = self._config_service.load_active_config()
+            locations = await asyncio.to_thread(self._location_access.readable_locations)
         except ConfigServiceError:
             return
-        for job_name, job in config.jobs.items():
-            for backup_name in job.backup:
-                try:
-                    await self.refresh_backup_stats(job_name, backup_name)
-                except Exception:
-                    logger.exception(
-                        "Failed to refresh backup stats for %s.%s", job_name, backup_name
-                    )
+        for access in locations:
+            try:
+                await self._collector.read_location_async(access)
+            except ServiceError as exc:
+                logger.warning("Failed to refresh repository location: %s", exc)
+            except Exception:
+                logger.exception("Failed to refresh repository location %s", access.repository)
+        if self._store is not None:
+            await asyncio.to_thread(
+                self._store.prune_location_states,
+                frozenset(access.key for access in locations),
+            )
 
     def get_backup_growth_data(self, job: str, backup: str) -> dict[str, object]:
         """Return growth chart data for a single backup.

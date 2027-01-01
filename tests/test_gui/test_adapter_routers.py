@@ -31,6 +31,7 @@ def _request() -> MagicMock:
     request.is_disconnected = AsyncMock(return_value=False)
     backup_stats_mock = MagicMock()
     backup_stats_mock.get_all_backup_stats.return_value = []
+    backup_stats_mock.refresh_location = AsyncMock(return_value="loc-1")
     config_service = MagicMock()
     config_service.read_raw = AsyncMock(return_value={"content": "", "error": None, "warnings": []})
     config_service.save_raw = AsyncMock(return_value={"error": None, "warnings": []})
@@ -57,7 +58,6 @@ def _request() -> MagicMock:
     repository_browser_service.get_location_snapshot_view = AsyncMock(return_value={})
     repository_browser_service.browse_location_snapshot_view = AsyncMock(return_value={})
     repository_browser_service.prefetch_location_snapshot_view = AsyncMock(return_value={})
-    repository_browser_service.refresh_targets_for_location = AsyncMock(return_value=[])
     restore_service = MagicMock()
     restore_service.get_restore_view = AsyncMock(return_value={})
     restore_service.cancel_restore = AsyncMock(return_value=None)
@@ -805,10 +805,10 @@ def test_repository_location_routes_use_repository_browser_service() -> None:
     service.get_location_snapshots_view.assert_called_once_with("loc-1")
     service.get_location_snapshot_view.assert_called_once_with("loc-1", "abc")
     service.browse_location_snapshot_view.assert_called_once_with(
-        location_id="loc-1", snapshot_id="abc", path="/data", page=2
+        location_id="loc-1", snapshot_id="abc", path="/data", page=2, entered=None
     )
     service.prefetch_location_snapshot_view.assert_called_once_with(
-        location_id="loc-1", snapshot_id="abc", path="/data", page=2
+        location_id="loc-1", snapshot_id="abc", path="/data", page=2, entered=None
     )
 
 
@@ -854,46 +854,36 @@ def test_repository_location_routes_map_service_errors(
     assert exc_info.value.detail == {"code": error.code, "message": error.message}
 
 
-def test_repository_location_snapshots_refresh_triggers_collect_and_redirects() -> None:
-    from src.gui.routers.repositories import repository_location_snapshots_refresh
+def test_repository_location_refresh_redirects_to_the_refreshed_location() -> None:
+    from src.gui.routers.repositories import repository_location_refresh
 
     request = _request()
-    refresh_targets = (
-        request.app.state.services.repository_browser_service.refresh_targets_for_location
-    )
-    refresh_targets.return_value = [("job1", "backup1"), ("job2", "backup2")]
-    request.app.state.services.backup_stats_service.refresh_backup_stats = AsyncMock()
+    refresh = request.app.state.services.backup_stats_service.refresh_location
+    refresh.return_value = "loc-after-identity-change"
 
-    response = asyncio.run(repository_location_snapshots_refresh("loc-1", request))
+    response = asyncio.run(repository_location_refresh("loc-1", request))
 
+    refresh.assert_awaited_once_with("loc-1", None)
     assert response.status_code == 303
-    assert response.headers["location"] == "/repositories/locations/loc-1/snapshots"
-    request.app.state.services.repository_browser_service.refresh_targets_for_location.assert_awaited_once_with(
-        "loc-1"
-    )
-    request.app.state.services.backup_stats_service.refresh_backup_stats.assert_any_await(
-        "job1", "backup1"
-    )
-    request.app.state.services.backup_stats_service.refresh_backup_stats.assert_any_await(
-        "job2", "backup2"
+    assert (
+        response.headers["location"]
+        == "/repositories/locations/loc-after-identity-change/snapshots"
     )
 
 
-def test_repository_location_snapshots_refresh_unknown_location_maps_to_404() -> None:
-    from src.gui.routers.repositories import repository_location_snapshots_refresh
+def test_repository_location_refresh_unknown_location_maps_to_404() -> None:
+    from src.gui.routers.repositories import repository_location_refresh
     from src.services.errors import NotFoundServiceError
 
     request = _request()
-    request.app.state.services.repository_browser_service.refresh_targets_for_location = AsyncMock(
+    request.app.state.services.backup_stats_service.refresh_location = AsyncMock(
         side_effect=NotFoundServiceError("Location not found: loc-missing")
     )
-    request.app.state.services.backup_stats_service.refresh_backup_stats = AsyncMock()
 
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(repository_location_snapshots_refresh("loc-missing", request))
+        asyncio.run(repository_location_refresh("loc-missing", request))
 
     assert exc_info.value.status_code == 404
-    request.app.state.services.backup_stats_service.refresh_backup_stats.assert_not_called()
 
 
 def test_dashboard_empty_state_links_target_root_dashboard() -> None:
@@ -1052,9 +1042,6 @@ def test_restore_preview_calls_service_with_form_parameters() -> None:
             exclude_patterns="",
             target="/restore/demo/custom",
             overwrite=True,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
         )
     )
 
@@ -1068,7 +1055,7 @@ def test_restore_preview_calls_service_with_form_parameters() -> None:
         exclude_patterns=None,
         target="/restore/demo/custom",
         overwrite=True,
-        resolved_backup=None,
+        access=None,
     )
 
 
@@ -1092,9 +1079,6 @@ def test_restore_preview_passes_pattern_mode_lines_to_service() -> None:
             exclude_patterns="",
             target="",
             overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
         )
     )
 
@@ -1108,7 +1092,7 @@ def test_restore_preview_passes_pattern_mode_lines_to_service() -> None:
         exclude_patterns=None,
         target=None,
         overwrite=False,
-        resolved_backup=None,
+        access=None,
     )
 
 
@@ -1134,9 +1118,6 @@ def test_restore_start_calls_async_service_with_form_parameters() -> None:
             exclude_patterns="",
             target="",
             overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
         )
     )
 
@@ -1150,7 +1131,7 @@ def test_restore_start_calls_async_service_with_form_parameters() -> None:
         exclude_patterns=None,
         target=None,
         overwrite=False,
-        resolved_backup=None,
+        access=None,
     )
     assert response.headers["HX-Trigger"] == "run-status-changed"
 
@@ -1222,9 +1203,6 @@ def test_restore_preview_disconnect_cancels_and_awaits_preview_cleanup() -> None
                 exclude_patterns="",
                 target="",
                 overwrite=False,
-                adhoc_password="",
-                adhoc_password_env="",
-                adhoc_password_file="",
             )
 
     asyncio.run(run_preview())
@@ -1260,9 +1238,6 @@ def test_restore_service_error_renders_html_fragment_not_json() -> None:
             exclude_patterns="",
             target="/tmp/nope",
             overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
         )
     )
 
@@ -1280,13 +1255,9 @@ def test_restore_routes_resolve_location_id_and_ignore_job_backup_fields(route: 
     from src.gui.routers.restore import preview_restore, start_restore
 
     request = _request()
-    override = MagicMock(name="resolved_backup_override")
     browser_service = request.app.state.services.repository_browser_service
-    browser_service.resolve_backup_config_for_location.return_value = (
-        "donor-job",
-        "donor-backup",
-        override,
-    )
+    access = browser_service.location_access.return_value
+    access.job, access.name = "donor-job", "donor-backup"
 
     if route == "preview":
         request.app.state.services.restore_service.preview_restore = AsyncMock(
@@ -1306,9 +1277,6 @@ def test_restore_routes_resolve_location_id_and_ignore_job_backup_fields(route: 
                 exclude_patterns="",
                 target="",
                 overwrite=False,
-                adhoc_password="",
-                adhoc_password_env="",
-                adhoc_password_file="",
             )
         )
         call = request.app.state.services.restore_service.preview_restore
@@ -1330,15 +1298,12 @@ def test_restore_routes_resolve_location_id_and_ignore_job_backup_fields(route: 
                 exclude_patterns="",
                 target="",
                 overwrite=False,
-                adhoc_password="",
-                adhoc_password_env="",
-                adhoc_password_file="",
             )
         )
         call = request.app.state.services.restore_service.start_restore
 
-    request.app.state.services.repository_browser_service.resolve_backup_config_for_location.assert_called_once_with(
-        "loc-1"
+    request.app.state.services.repository_browser_service.location_access.assert_called_once_with(
+        "loc-1", None
     )
     call.assert_awaited_once_with(
         "donor-job",
@@ -1350,7 +1315,7 @@ def test_restore_routes_resolve_location_id_and_ignore_job_backup_fields(route: 
         exclude_patterns=None,
         target=None,
         overwrite=False,
-        resolved_backup=override,
+        access=access,
     )
 
 
@@ -1381,9 +1346,6 @@ def test_restore_routes_without_location_id_behave_as_before(route: str) -> None
                 exclude_patterns="",
                 target="",
                 overwrite=False,
-                adhoc_password="",
-                adhoc_password_env="",
-                adhoc_password_file="",
             )
         )
         call = request.app.state.services.restore_service.preview_restore
@@ -1405,14 +1367,11 @@ def test_restore_routes_without_location_id_behave_as_before(route: str) -> None
                 exclude_patterns="",
                 target="",
                 overwrite=False,
-                adhoc_password="",
-                adhoc_password_env="",
-                adhoc_password_file="",
             )
         )
         call = request.app.state.services.restore_service.start_restore
 
-    request.app.state.services.repository_browser_service.resolve_backup_config_for_location.assert_not_called()
+    request.app.state.services.repository_browser_service.location_access.assert_not_called()
     call.assert_awaited_once_with(
         "demo",
         "local",
@@ -1423,203 +1382,8 @@ def test_restore_routes_without_location_id_behave_as_before(route: str) -> None
         exclude_patterns=None,
         target=None,
         overwrite=False,
-        resolved_backup=None,
+        access=None,
     )
-
-
-@pytest.mark.parametrize(
-    "route",
-    ["preview", "start"],
-)
-def test_restore_routes_no_donor_for_location_returns_controlled_error_fragment(
-    route: str,
-) -> None:
-    from src.gui.routers.restore import preview_restore, start_restore
-
-    request = _request()
-    browser_service = request.app.state.services.repository_browser_service
-    browser_service.resolve_backup_config_for_location.return_value = None
-
-    if route == "preview":
-        call = preview_restore(
-            request,
-            job_name="",
-            backup_name="",
-            location_id="loc-orphan",
-            snapshot_id="abcdef1234567890",
-            restore_mode="pattern",
-            snapshot_paths="",
-            include_patterns="",
-            exclude_patterns="",
-            target="",
-            overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
-        )
-    else:
-        call = start_restore(
-            request,
-            job_name="",
-            backup_name="",
-            location_id="loc-orphan",
-            snapshot_id="abcdef1234567890",
-            restore_mode="pattern",
-            snapshot_paths="",
-            include_patterns="",
-            exclude_patterns="",
-            target="",
-            overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
-        )
-
-    response = asyncio.run(call)
-
-    assert response.status_code == 200
-    assert response.media_type == "text/html"
-    assert not response.body.decode().lstrip().startswith("{")
-    request.app.state.services.restore_service.preview_restore.assert_not_called()
-    request.app.state.services.restore_service.start_restore.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "route",
-    ["preview", "start"],
-)
-def test_restore_routes_use_adhoc_credentials_when_no_donor_exists(route: str) -> None:
-    from src.gui.routers.restore import preview_restore, start_restore
-
-    request = _request()
-    browser_service = request.app.state.services.repository_browser_service
-    browser_service.resolve_backup_config_for_location.return_value = None
-    adhoc_override = MagicMock(name="adhoc_resolved_backup")
-    browser_service.build_adhoc_backup_config.return_value = adhoc_override
-
-    if route == "preview":
-        request.app.state.services.restore_service.preview_restore = AsyncMock(
-            return_value=MagicMock()
-        )
-        request.app.state.services.restore_service.preview_view.return_value = {"ok": True}
-        asyncio.run(
-            preview_restore(
-                request,
-                job_name="",
-                backup_name="",
-                location_id="loc-orphan",
-                snapshot_id="abcdef1234567890",
-                restore_mode="pattern",
-                snapshot_paths="",
-                include_patterns="",
-                exclude_patterns="",
-                target="",
-                overwrite=False,
-                adhoc_password="hunter2",
-                adhoc_password_env="",
-                adhoc_password_file="",
-            )
-        )
-        call = request.app.state.services.restore_service.preview_restore
-    else:
-        request.app.state.services.restore_service.start_restore = AsyncMock(
-            return_value=_restore_record("queued")
-        )
-        request.app.state.services.restore_service.restore_view.return_value = {"status": "queued"}
-        asyncio.run(
-            start_restore(
-                request,
-                job_name="",
-                backup_name="",
-                location_id="loc-orphan",
-                snapshot_id="abcdef1234567890",
-                restore_mode="pattern",
-                snapshot_paths="",
-                include_patterns="",
-                exclude_patterns="",
-                target="",
-                overwrite=False,
-                adhoc_password="hunter2",
-                adhoc_password_env="",
-                adhoc_password_file="",
-            )
-        )
-        call = request.app.state.services.restore_service.start_restore
-
-    browser_service.build_adhoc_backup_config.assert_called_once_with(
-        "loc-orphan",
-        password="hunter2",
-        password_env=None,
-        password_file=None,
-    )
-    call.assert_awaited_once_with(
-        "__dockkeep_adhoc_restore__",
-        "loc-orphan",
-        "abcdef1234567890",
-        mode="pattern",
-        snapshot_paths=None,
-        include_patterns=None,
-        exclude_patterns=None,
-        target=None,
-        overwrite=False,
-        resolved_backup=adhoc_override,
-    )
-
-
-@pytest.mark.parametrize(
-    "route",
-    ["preview", "start"],
-)
-def test_restore_routes_no_donor_no_adhoc_still_returns_controlled_error(route: str) -> None:
-    from src.gui.routers.restore import preview_restore, start_restore
-
-    request = _request()
-    browser_service = request.app.state.services.repository_browser_service
-    browser_service.resolve_backup_config_for_location.return_value = None
-
-    if route == "preview":
-        call = preview_restore(
-            request,
-            job_name="",
-            backup_name="",
-            location_id="loc-orphan",
-            snapshot_id="abcdef1234567890",
-            restore_mode="pattern",
-            snapshot_paths="",
-            include_patterns="",
-            exclude_patterns="",
-            target="",
-            overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
-        )
-    else:
-        call = start_restore(
-            request,
-            job_name="",
-            backup_name="",
-            location_id="loc-orphan",
-            snapshot_id="abcdef1234567890",
-            restore_mode="pattern",
-            snapshot_paths="",
-            include_patterns="",
-            exclude_patterns="",
-            target="",
-            overwrite=False,
-            adhoc_password="",
-            adhoc_password_env="",
-            adhoc_password_file="",
-        )
-
-    response = asyncio.run(call)
-
-    assert response.status_code == 200
-    assert response.media_type == "text/html"
-    assert not response.body.decode().lstrip().startswith("{")
-    browser_service.build_adhoc_backup_config.assert_not_called()
-    request.app.state.services.restore_service.preview_restore.assert_not_called()
-    request.app.state.services.restore_service.start_restore.assert_not_called()
 
 
 def test_restore_line_parser_preserves_commas() -> None:

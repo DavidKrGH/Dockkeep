@@ -10,6 +10,7 @@ from .config import ConfigService
 from .config_editor import ConfigEditorService
 from .dashboard import DashboardService
 from .database_inspection import DatabaseInspectionService
+from .location_access import LocationAccessService
 from .logs import LogService
 from .rclone import RcloneService
 from .repositories import RepositoryService
@@ -61,9 +62,15 @@ def create_services(config_path: Path, appdata_dir: Path | None = None) -> Servi
 
     rclone_service = RcloneService(config_path.parent)
     repository_service = RepositoryService(config_service, backup_artifact_store)
-    backup_stats_collector = BackupStatsCollector(repository_service, backup_artifact_store)
+    location_access = LocationAccessService(config_service, backup_artifact_store)
+    backup_stats_collector = BackupStatsCollector(
+        repository_service, backup_artifact_store, location_access=location_access
+    )
     backup_stats_service = BackupStatsService(
-        backup_artifact_store, backup_stats_collector, config_service=config_service
+        backup_artifact_store,
+        backup_stats_collector,
+        config_service=config_service,
+        location_access=location_access,
     )
     repository_browser_service = RepositoryBrowserService(
         config_service,

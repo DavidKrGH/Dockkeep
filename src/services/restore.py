@@ -34,6 +34,7 @@ from ..utils.restic import resolve_env
 from .appdata_schema import connect_appdata_db, parse_appdata_datetime, utc_rfc3339
 from .config import ConfigService, get_job_or_raise
 from .errors import ConfigServiceError, NotFoundServiceError, ServiceError
+from .location_access import RESTIC_WRONG_PASSWORD, LocationAccess, access_for_backup
 from .output import limit_output
 from .run_history import appdata_retention_count, appdata_retention_days, default_appdata_db_path
 from .run_manager import RunKind, RunManager, RunOrigin, RunRecord, RunStatus
@@ -387,10 +388,10 @@ class RestoreService:
         exclude_patterns: list[str] | tuple[str, ...] | None = None,
         target: str | Path | None = None,
         overwrite: bool = False,
-        resolved_backup: ResolvedBackupConfig | None = None,
+        access: LocationAccess | None = None,
     ) -> RestorePreview:
         config = self._config_service.load_active_config()
-        request, backup = self._request(
+        request, access = self._request(
             config,
             job_name,
             backup_name,
@@ -401,16 +402,15 @@ class RestoreService:
             exclude_patterns,
             target,
             overwrite,
-            resolved_backup=resolved_backup,
+            access=access,
         )
-        command = _build_restore_command(backup, request, dry_run=True)
+        command = _build_restore_command(access, request, dry_run=True)
         result = await _run_restore_command(
             command=command,
-            backup=backup,
+            access=access,
             job_name=request.job,
             log_level=config.global_.log_level,
             log_base_dir=self._log_base_dir,
-            timeout=backup.timeouts.backup_timeout,
             restore_base_dir=self._restore_base_dir,
         )
         return RestorePreview(
@@ -435,10 +435,10 @@ class RestoreService:
         target: str | Path | None = None,
         overwrite: bool = False,
         dry_run: bool = False,
-        resolved_backup: ResolvedBackupConfig | None = None,
+        access: LocationAccess | None = None,
     ) -> RestoreRecord:
         config = self._config_service.load_active_config()
-        request, backup = self._request(
+        request, access = self._request(
             config,
             job_name,
             backup_name,
@@ -449,7 +449,7 @@ class RestoreService:
             exclude_patterns,
             target,
             overwrite,
-            resolved_backup=resolved_backup,
+            access=access,
         )
         restore_id = str(uuid4())
         record = RestoreRecord(restore_id, request, RestoreStatus.QUEUED, dry_run=dry_run)
@@ -463,7 +463,7 @@ class RestoreService:
                 lambda mark_not_cancellable: self._execute(
                     restore_id,
                     request,
-                    backup,
+                    access,
                     config.global_.log_level,
                     dry_run,
                     mark_not_cancellable,
@@ -571,19 +571,17 @@ class RestoreService:
         target: str | Path | None,
         overwrite: bool,
         *,
-        resolved_backup: ResolvedBackupConfig | None = None,
-    ) -> tuple[RestoreRequest, ResolvedBackupConfig]:
+        access: LocationAccess | None = None,
+    ) -> tuple[RestoreRequest, LocationAccess]:
         job_name = _validate_name(job_name, "job")
         backup_name = _validate_name(backup_name, "backup")
         snapshot_id = _validate_snapshot_id(snapshot_id)
-        backup: ResolvedBackupConfig | None
-        if resolved_backup is not None:
-            backup = resolved_backup
-        else:
+        if access is None:
             job = get_job_or_raise(config, job_name)
             backup = job.backup.get(backup_name)
             if backup is None:
                 raise NotFoundServiceError(f"Backup not found: {job_name}.{backup_name}")
+            access = access_for_backup(job_name, backup_name, backup)
         restore_mode = _validate_restore_mode(mode)
         paths, includes, excludes = _validate_restore_selection(
             restore_mode, snapshot_paths, include_patterns, exclude_patterns
@@ -612,7 +610,7 @@ class RestoreService:
                 restore_target=target_path,
                 overwrite=overwrite,
             ),
-            backup,
+            access,
         )
 
     async def _sync_run_record(
@@ -677,30 +675,30 @@ class RestoreService:
         self,
         restore_id: str,
         request: RestoreRequest,
-        backup: ResolvedBackupConfig,
+        access: LocationAccess,
         log_level: str,
         dry_run: bool,
         on_operational_complete: Callable[[], object],
     ) -> bool:
         with log_task_context(f"restore.{request.backup}"):
             return await self._execute_tagged(
-                restore_id, request, backup, log_level, dry_run, on_operational_complete
+                restore_id, request, access, log_level, dry_run, on_operational_complete
             )
 
     async def _execute_tagged(
         self,
         restore_id: str,
         request: RestoreRequest,
-        backup: ResolvedBackupConfig,
+        access: LocationAccess,
         log_level: str,
         dry_run: bool,
         on_operational_complete: Callable[[], object],
     ) -> bool:
         try:
-            command = _build_restore_command(backup, request, dry_run=dry_run)
+            command = _build_restore_command(access, request, dry_run=dry_run)
             result = await _run_locked_restore(
                 command=command,
-                backup=backup,
+                access=access,
                 request=request,
                 registry=self._registry,
                 restore_id=restore_id,
@@ -708,7 +706,6 @@ class RestoreService:
                 log_level=log_level,
                 lock_dir=self._lock_dir,
                 log_base_dir=self._log_base_dir,
-                timeout=backup.timeouts.backup_timeout,
                 restore_base_dir=self._restore_base_dir,
             )
             self._mark_operational_complete(on_operational_complete)
@@ -766,15 +763,16 @@ class _RestoreRunResult:
     output: str
     output_truncated: bool
     error: str | None = None
+    wrong_password: bool = False
 
 
 def _build_restore_command(
-    backup: ResolvedBackupConfig, request: RestoreRequest, *, dry_run: bool
+    access: LocationAccess, request: RestoreRequest, *, dry_run: bool
 ) -> RestoreCommand:
     argv = [
         "restic",
         "--repo",
-        backup.repository,
+        access.repository,
         "restore",
         request.snapshot_id,
         "--target",
@@ -782,6 +780,8 @@ def _build_restore_command(
         "--overwrite",
         "always" if request.overwrite else "never",
     ]
+    if access.no_lock:
+        argv.append("--no-lock")
     if dry_run:
         argv.append("--dry-run")
         argv.append("--verbose=2")
@@ -808,7 +808,7 @@ def _build_restore_command(
 
 async def _run_locked_restore(
     command: RestoreCommand,
-    backup: ResolvedBackupConfig,
+    access: LocationAccess,
     request: RestoreRequest,
     registry: RestoreRegistry,
     restore_id: str,
@@ -816,11 +816,10 @@ async def _run_locked_restore(
     log_level: str,
     lock_dir: Path,
     log_base_dir: Path,
-    timeout: int | None,
     restore_base_dir: Path,
 ) -> _RestoreRunResult:
     resources = {
-        resource_for_repository(backup.repository),
+        resource_for_repository(access.repository),
         resource_for_repository(str(command.restore_target)),
     }
     lock_manager = ResourceLockManager(
@@ -834,11 +833,10 @@ async def _run_locked_restore(
         )
         return await _run_restore_command(
             command=command,
-            backup=backup,
+            access=access,
             job_name=request.job,
             log_level=log_level,
             log_base_dir=log_base_dir,
-            timeout=timeout,
             restore_base_dir=restore_base_dir,
         )
 
@@ -846,11 +844,10 @@ async def _run_locked_restore(
 async def _run_restore_command(
     *,
     command: RestoreCommand,
-    backup: ResolvedBackupConfig,
+    access: LocationAccess,
     job_name: str,
     log_level: str,
     log_base_dir: Path,
-    timeout: int | None,
     restore_base_dir: Path,
 ) -> _RestoreRunResult:
     job_logger = setup_job_logger(job_name, log_level=log_level, log_base_dir=log_base_dir)
@@ -860,6 +857,34 @@ async def _run_restore_command(
     )
     job_logger.info("Restore target: %s", command.restore_target)
     job_logger.info("Restore command: %s", _shell_join(command.argv))
+    if not command.dry_run:
+        try:
+            command = _prepare_restore_target(command, restore_base_dir)
+        except OSError as exc:
+            output, truncated = limit_output(str(exc))
+            job_logger.error("restic restore failed: %s", output)
+            return _RestoreRunResult(False, output, truncated, f"restic restore failed: {output}")
+        except ServiceError as exc:
+            output, truncated = limit_output(str(exc))
+            job_logger.error("restic restore target rejected: %s", output)
+            return _RestoreRunResult(False, output, truncated, output)
+    try:
+        _candidate, result = await access.open(
+            lambda item: _run_restic_restore(command, access.backup_config(item), job_logger),
+            lambda value: value.wrong_password,
+        )
+    except ServiceError as exc:
+        job_logger.error("%s", exc.message)
+        return _RestoreRunResult(False, exc.message, False, exc.message)
+    if result.ok:
+        job_logger.info("── RESTORE COMPLETED")
+    return result
+
+
+async def _run_restic_restore(
+    command: RestoreCommand, backup: ResolvedBackupConfig, job_logger: logging.Logger
+) -> _RestoreRunResult:
+    """Run the restore once with one password."""
     stdout_logger = LineLogBuffer(lambda line: job_logger.info("[restic] %s", line))
     stdout_tail = ByteTailBuffer(RESTORE_TAIL_BYTES)
     stderr_tail = ByteTailBuffer(RESTORE_TAIL_BYTES)
@@ -869,14 +894,12 @@ async def _run_restore_command(
         stdout_tail.feed(chunk)
 
     try:
-        if not command.dry_run:
-            command = _prepare_restore_target(command, restore_base_dir)
         result = await stream_command(
             command.argv,
             on_stdout=_capture_stdout,
             on_stderr=stderr_tail.feed,
             env=resolve_env(backup.credentials.password, backup.credentials.password_file),
-            timeout=timeout,
+            timeout=backup.timeouts.backup_timeout,
             capture_tail_bytes=RESTORE_TAIL_BYTES,
         )
     except asyncio.TimeoutError:
@@ -892,10 +915,6 @@ async def _run_restore_command(
         output, truncated = limit_output(str(exc))
         job_logger.error("restic restore failed: %s", output)
         return _RestoreRunResult(False, output, truncated, f"restic restore failed: {output}")
-    except ServiceError as exc:
-        output, truncated = limit_output(str(exc))
-        job_logger.error("restic restore target rejected: %s", output)
-        return _RestoreRunResult(False, output, truncated, output)
     finally:
         stdout_logger.flush()
 
@@ -904,11 +923,16 @@ async def _run_restore_command(
     output, limit_truncated = limit_output(raw_output)
     truncated = limit_truncated or result.stdout_truncated or result.stderr_truncated
     if result.returncode == 0:
-        job_logger.info("── RESTORE COMPLETED")
         return _RestoreRunResult(True, output, truncated)
     job_logger.error("restic restore exited with %d", result.returncode)
     message = f"restic restore exited with {result.returncode}: {output or 'no output'}"
-    return _RestoreRunResult(False, output, truncated, message)
+    return _RestoreRunResult(
+        False,
+        output,
+        truncated,
+        message,
+        wrong_password=result.returncode == RESTIC_WRONG_PASSWORD,
+    )
 
 
 def _prepare_restore_target(command: RestoreCommand, restore_base_dir: Path) -> RestoreCommand:

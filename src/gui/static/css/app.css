@@ -1036,6 +1036,70 @@ details[open] > summary .chevron { transform: rotate(90deg); }
   line-height: 1rem;
 }
 
+.repository-location {
+  display: grid;
+  gap: .5rem;
+  padding: .75rem;
+}
+
+.repository-location + .repository-location { border-top: 1px solid var(--border-soft); }
+
+.repository-location-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+}
+
+.repository-location-info {
+  display: grid;
+  gap: .4rem;
+  min-width: 0;
+}
+
+.repository-location-path,
+.location-password-value {
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}
+
+.repository-location-path.text-link { color: var(--brand); }
+
+.location-password > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .5rem;
+  color: var(--text-soft);
+  font-size: .75rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.location-password > summary::-webkit-details-marker { display: none; }
+.location-password > summary .credential-field-label { color: var(--text); }
+.location-password[open] > summary { margin-bottom: .5rem; }
+
+.location-password-form {
+  padding: .625rem .75rem;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  background: var(--panel-soft);
+}
+
+.location-password-form.is-needed {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.dark .location-password-form.is-needed {
+  border-color: #b45309;
+  background: rgb(120 53 15 / .25);
+}
+
 .snapshot-summary {
   display: grid;
   grid-template-columns: minmax(20rem, 24rem) minmax(0, 1fr);
@@ -1430,6 +1494,59 @@ textarea.form-control {
   font-size: .75rem;
   line-height: 1rem;
 }
+
+.form-help-warning {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.dark .form-help-warning { color: #fcd34d; }
+
+.credential-panel {
+  display: grid;
+  gap: .5rem;
+  padding: .625rem .75rem;
+}
+
+.credential-panel-info,
+.credential-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+
+.credential-panel-note {
+  color: var(--text-soft);
+  font-size: .75rem;
+}
+
+.credential-field { min-width: 0; }
+.credential-field .form-help { margin-bottom: 0; }
+
+.credential-field-label {
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.credential-field-row .form-control {
+  min-height: 2rem;
+  padding: .25rem .5rem;
+  font-size: .75rem;
+}
+
+.credential-field-row select.form-control { width: auto; }
+.credential-field-row [data-cred] { flex: 0 1 16rem; min-width: 0; }
+.credential-field-row .htmx-indicator,
+.repository-location-head .htmx-indicator { display: none; }
+.htmx-request .credential-field-row .htmx-indicator,
+.repository-location-head .htmx-request .htmx-indicator { display: inline; }
+
+@media (max-width: 640px) {
+  .credential-field-row [data-cred] { flex-basis: 100%; }
+}
+
+.merge-result:empty, .location-read-result:empty { display: none; }
 
 .cron-preview,
 .cron-help,

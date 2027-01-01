@@ -1,10 +1,4 @@
 (function () {
-  const credentialModeMap = {
-    password_env: "env",
-    password_file: "file",
-    password: "password",
-  };
-
   function restorePathsField() {
     return document.getElementById("restore-snapshot-paths");
   }
@@ -62,28 +56,6 @@
       );
     }
     syncRestoreScopeSummary();
-  }
-
-  function updateCredential(select) {
-    const wrapper = select.closest("[data-credential-scope]") || select.closest("fieldset");
-    if (!wrapper) return;
-    const activeCredential = credentialModeMap[select.value] || null;
-    wrapper.querySelectorAll("[data-cred]").forEach(function (container) {
-      const active = container.dataset.cred === activeCredential;
-      container.hidden = !active;
-      container.querySelectorAll("input").forEach(function (input) {
-        input.disabled = !active;
-      });
-    });
-  }
-
-  function initializeCredentials(scope) {
-    scope.querySelectorAll("[data-credential-mode]").forEach(function (select) {
-      updateCredential(select);
-      select.addEventListener("change", function () {
-        updateCredential(select);
-      });
-    });
   }
 
   function syncRestoreScopeSummary() {
@@ -237,7 +209,6 @@
     document.querySelectorAll(".restore-pattern-field").forEach(function (field) {
       field.addEventListener("input", syncPatternFields);
     });
-    initializeCredentials(document);
     syncRestoreMode();
   });
 })();

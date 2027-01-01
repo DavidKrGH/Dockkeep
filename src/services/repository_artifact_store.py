@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..core.job_runner import BackupRunStatsContext
-from ..core.locking import canonical_resource_id
+from ..core.repository_locations import location_key as canonical_location_key
 from .appdata_schema import connect_appdata_db, immediate_tx, parse_appdata_datetime, utc_rfc3339
 from .backup_stats_helpers import compute_duration
 from .errors import ServiceError
@@ -29,6 +29,7 @@ DEFAULT_LOCATION_LIMIT = 10
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 REPOSITORY_IDENTITY_CHANGED = "repository_identity_changed"
 ARTIFACT_RETENTION_META_PREFIX = "repository_artifact_retention_date:"
+LOCATION_STATE_META_PREFIX = "repository_location_state:"
 
 
 class _MergeLocationNoOpError(Exception):
@@ -489,17 +490,12 @@ class RepositoryArtifactStore:
     def delete_location(self, repository_id: str, location_id: str) -> bool:
         """Hard-delete one repository location and orphaned inactive artifacts."""
         with immediate_tx(lambda: self.connect()) as conn:
-            cursor = conn.execute(
-                """
-                DELETE FROM repository_locations
-                WHERE repository_id = ? AND location_id = ?
-                """,
-                (repository_id, location_id),
-            )
-            if cursor.rowcount > 0:
-                _delete_orphaned_artifacts(conn, repository_id)
-                _delete_empty_repository(conn, repository_id)
-            return cursor.rowcount > 0
+            if _location_by_id(conn, repository_id, location_id) is None:
+                return False
+            _delete_locations(conn, [location_id])
+            _delete_orphaned_artifacts(conn, repository_id)
+            _delete_empty_repository(conn, repository_id)
+            return True
 
     def merge_location(
         self, repository_id: str, source_location_id: str, target_location_id: str
@@ -524,18 +520,58 @@ class RepositoryArtifactStore:
                     """,
                     (target_location_id, repository_id, source_location_id),
                 )
-                conn.execute(
-                    """
-                    DELETE FROM repository_locations
-                    WHERE repository_id = ? AND location_id = ?
-                    """,
-                    (repository_id, source_location_id),
-                )
+                _delete_locations(conn, [source_location_id])
                 _delete_orphaned_artifacts(conn, repository_id)
                 _delete_empty_repository(conn, repository_id)
                 return True
         except _MergeLocationNoOpError:
             return False
+
+    def location_state(self, repository_location_key: str) -> dict[str, object]:
+        """Return what was stored about reading a location, empty if nothing was.
+
+        Locations that were never read have no row of their own yet, so this
+        state is keyed by the location key and lives in ``appdata_meta``.
+        """
+        with closing(self._connect()) as conn:
+            return _location_state(conn, repository_location_key)
+
+    def update_location_state(self, repository_location_key: str, **changes: object) -> None:
+        """Merge ``changes`` into the state of a location; ``None`` removes an entry."""
+        with immediate_tx(lambda: self.connect()) as conn:
+            merged = {**_location_state(conn, repository_location_key), **changes}
+            state = {name: value for name, value in merged.items() if value is not None}
+            conn.execute(
+                """
+                INSERT INTO appdata_meta (key, value)
+                VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (f"{LOCATION_STATE_META_PREFIX}{repository_location_key}", _json_text(state)),
+            )
+
+    def prune_location_states(self, configured_keys: frozenset[str]) -> None:
+        """Drop states of locations that are neither stored nor configured any more."""
+        with immediate_tx(lambda: self.connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT key
+                FROM appdata_meta
+                WHERE substr(key, 1, ?) = ?
+                  AND substr(key, ? + 1) NOT IN (
+                      SELECT repository_location_key FROM repository_locations
+                  )
+                """,
+                (
+                    len(LOCATION_STATE_META_PREFIX),
+                    LOCATION_STATE_META_PREFIX,
+                    len(LOCATION_STATE_META_PREFIX),
+                ),
+            ).fetchall()
+            for row in rows:
+                key = str(row["key"])
+                if key.removeprefix(LOCATION_STATE_META_PREFIX) not in configured_keys:
+                    conn.execute("DELETE FROM appdata_meta WHERE key = ?", (key,))
 
     def read_backup_view(self, job: str, backup: str) -> dict[str, object] | None:
         resolution = self.resolve_repository(job, backup)
@@ -805,7 +841,7 @@ class RepositoryArtifactStore:
 
 
 def repository_location_key(repository: str) -> str:
-    return canonical_resource_id(repository, allow_direct_rclone=True)
+    return canonical_location_key(repository)
 
 
 def repository_location_key_for_display(repository: str) -> str:
@@ -1111,12 +1147,33 @@ def _mark_missing_artifacts_removed(
 
 
 def _delete_locations(conn: sqlite3.Connection, location_ids: list[str]) -> None:
+    """Delete locations together with the state stored for them."""
     if not location_ids:
         return
+    conn.execute(
+        f"""
+        DELETE FROM appdata_meta
+        WHERE key IN (
+            SELECT ? || repository_location_key
+            FROM repository_locations
+            WHERE location_id IN ({_placeholders(location_ids)})
+        )
+        """,
+        (LOCATION_STATE_META_PREFIX, *location_ids),
+    )
     conn.execute(
         "DELETE FROM repository_locations " f"WHERE location_id IN ({_placeholders(location_ids)})",
         tuple(location_ids),
     )
+
+
+def _location_state(conn: sqlite3.Connection, repository_location_key: str) -> dict[str, object]:
+    row = conn.execute(
+        "SELECT value FROM appdata_meta WHERE key = ?",
+        (f"{LOCATION_STATE_META_PREFIX}{repository_location_key}",),
+    ).fetchone()
+    state = _json_value(row["value"]) if row is not None else None
+    return state if isinstance(state, dict) else {}
 
 
 def _retention_meta_key(repository_id: str) -> str:

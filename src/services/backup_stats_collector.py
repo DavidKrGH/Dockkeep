@@ -4,14 +4,29 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from ..core.job_runner import BackupRunStatsContext
+from ..core.repository_locations import is_rclone_repository
+from ..models.resolved_config import ResolvedBackupConfig
 from ..utils.timeouts import env_timeout
 from .async_bridge import run_sync
-from .errors import ConfigServiceError
-from .repositories import DEFAULT_STATS_TIMEOUT, STATS_TIMEOUT_ENV, RepositoryService
+from .errors import ConfigServiceError, ServiceError
+from .location_access import (
+    RESTIC_WRONG_PASSWORD,
+    LocationAccess,
+    LocationAccessService,
+    PasswordCandidate,
+)
+from .repositories import (
+    DEFAULT_STATS_TIMEOUT,
+    STATS_TIMEOUT_ENV,
+    RepositoryService,
+    ResticJsonResult,
+    repository_id_from_config,
+)
 from .repository_artifact_store import (
     REPOSITORY_IDENTITY_CHANGED,
     RepositoryArtifactStore,
@@ -21,6 +36,21 @@ from .repository_artifact_store import (
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+# Limit per command for copies on a remote. A server that does not answer must
+# not hold the resource locks after an upload for the full statistics timeout.
+DEFAULT_OFFSITE_READ_TIMEOUT = 120
+
+
+@dataclass(frozen=True)
+class _LocationRead:
+    """An opened location to read, independent of any configured backup."""
+
+    backup_config: ResolvedBackupConfig
+    backend_repository_id: str
+    no_lock: bool
+    with_stats: bool
+    timeout: int
 
 
 class BackupStatsCollector:
@@ -35,9 +65,16 @@ class BackupStatsCollector:
         repository_service: RepositoryService,
         store: RepositoryArtifactStore,
         timeout: int | None = None,
+        location_access: LocationAccessService | None = None,
     ) -> None:
         self._repo_service = repository_service
         self._store = store
+        self._location_access = location_access
+        self._offsite_timeout = (
+            timeout
+            if timeout is not None
+            else env_timeout(STATS_TIMEOUT_ENV, DEFAULT_OFFSITE_READ_TIMEOUT, logger)
+        )
         self._timeout = (
             timeout
             if timeout is not None
@@ -87,13 +124,88 @@ class BackupStatsCollector:
             logger.warning("Stats collection failed for %s.%s", job, backup, exc_info=True)
             return None
 
+    async def collect_rclone_target_async(self, job: str, task: str) -> None:
+        """Read the snapshot list at the target of a finished Rclone task.
+
+        Targets with ordinary files are skipped.
+
+        Raises:
+            ServiceError: If the target is a repository but could not be read.
+        """
+        if self._location_access is None:
+            return
+        access = await self._store_call(self._location_access.for_rclone_target, job, task)
+        if access is not None:
+            await self.read_location_async(access)
+
+    async def read_location_async(self, access: LocationAccess) -> str:
+        """Read the snapshot list of one location from that location and store it.
+
+        Sizes are only read where a backup writes to. Nothing is stored unless
+        the snapshot list was read completely.
+
+        Returns:
+            The ID of the stored location.
+
+        Raises:
+            ServiceError: If the location could not be opened or read.
+        """
+        if self._location_access is None:
+            raise ServiceError("location_unavailable", "Locations cannot be read", 500)
+        with_stats = access.is_backup_repository
+        timeout = (
+            self._offsite_timeout
+            if is_rclone_repository(access.repository) and not with_stats
+            else self._timeout
+        )
+
+        async def read_config(candidate: PasswordCandidate) -> ResticJsonResult:
+            return await self._repo_service.read_repository_config_async(
+                access.backup_config(candidate),
+                timeout=timeout,
+                timeout_env_hint=STATS_TIMEOUT_ENV,
+                no_lock=access.no_lock,
+            )
+
+        try:
+            candidate, result = await access.open(
+                read_config, lambda value: value.returncode == RESTIC_WRONG_PASSWORD
+            )
+        except ServiceError as exc:
+            if exc.code == "wrong_password":
+                await self._store_call(self._location_access.remember_rejected, access)
+            raise
+        backend_repository_id = repository_id_from_config(result)
+        if backend_repository_id is None:
+            raise _read_error(access.repository, result.error or "no repository ID")
+
+        view = await self._collect(
+            access.job,
+            access.name,
+            context=None,
+            read=_LocationRead(
+                backup_config=access.backup_config(candidate),
+                backend_repository_id=backend_repository_id,
+                no_lock=access.no_lock,
+                with_stats=with_stats,
+                timeout=timeout,
+            ),
+        )
+        stored = await self._store_call(self._store.resolve_location, access.key)
+        if view is None or stored is None:
+            raise _read_error(access.repository, "the result could not be stored, see the log")
+        await self._store_call(self._location_access.remember_accepted, access, candidate)
+        return str(stored["location_id"])
+
     async def _collect(
         self,
         job: str,
         backup: str,
         *,
         context: BackupRunStatsContext | None,
+        read: _LocationRead | None = None,
     ) -> dict[str, object] | None:
+        timeout = read.timeout if read is not None else self._timeout
         trigger_kind = context.trigger_kind if context is not None else "refresh"
         if trigger_kind not in {"backup", "retention", "cleanup", "refresh"}:
             logger.warning(
@@ -104,11 +216,15 @@ class BackupStatsCollector:
             )
             return None
 
-        backend_repository_id = await self._repo_service.backend_repository_id_async(
-            job,
-            backup,
-            timeout=self._timeout,
-            timeout_env_hint=STATS_TIMEOUT_ENV,
+        backend_repository_id = (
+            read.backend_repository_id
+            if read is not None
+            else await self._repo_service.backend_repository_id_async(
+                job,
+                backup,
+                timeout=timeout,
+                timeout_env_hint=STATS_TIMEOUT_ENV,
+            )
         )
         if backend_repository_id is None:
             logger.warning(
@@ -119,7 +235,9 @@ class BackupStatsCollector:
             )
             return None
 
-        collect_stats = trigger_kind in {"backup", "cleanup", "refresh"}
+        collect_stats = trigger_kind in {"backup", "cleanup", "refresh"} and (
+            read is None or read.with_stats
+        )
         collect_snapshots = trigger_kind in {"backup", "retention", "refresh"}
         latest_limit = 1 if trigger_kind == "backup" else None
 
@@ -130,8 +248,9 @@ class BackupStatsCollector:
                 job,
                 backup,
                 mode="raw-data",
-                timeout=self._timeout,
+                timeout=timeout,
                 timeout_env_hint=STATS_TIMEOUT_ENV,
+                **_read_options(read),
             )
             stats_payload = self._stats_payload(job, backup, stats_result)
             if isinstance(stats_result, dict):
@@ -143,8 +262,9 @@ class BackupStatsCollector:
                 job,
                 backup,
                 latest=latest_limit,
-                timeout=self._timeout,
+                timeout=timeout,
                 timeout_env_hint=STATS_TIMEOUT_ENV,
+                **_read_options(read),
             )
         raw_snaps: list[object] = []
         snapshots_query_ok = not collect_snapshots
@@ -153,6 +273,8 @@ class BackupStatsCollector:
             if not repository:
                 repository = str(snap_result.get("repository", "") or "")
             snapshots_query_ok = not snap_result.get("error")
+            if read is not None and not snapshots_query_ok:
+                raise _read_error(read.backup_config.repository, str(snap_result["error"]))
             if snap_result.get("error"):
                 logger.warning(
                     "restic snapshots unavailable for %s.%s: %s",
@@ -178,7 +300,7 @@ class BackupStatsCollector:
         if (
             stats_payload is None
             and not enriched_snaps
-            and not (trigger_kind == "backup" and snapshots_query_ok)
+            and not ((trigger_kind == "backup" or read is not None) and snapshots_query_ok)
         ):
             logger.warning("No usable data collected for %s.%s — skipping write", job, backup)
             return None
@@ -261,6 +383,10 @@ class BackupStatsCollector:
             full_reconcile=full_reconcile,
             protected_location_keys=protected_location_keys,
         )
+        if data is not None and is_rclone_repository(repository):
+            await self._store_call(
+                self._store.update_location_state, location_key, last_read_at=timestamp
+            )
         logger.debug("Stats written for %s.%s", job, backup)
         return data
 
@@ -396,3 +522,13 @@ class BackupStatsCollector:
         if cancellation is not None:
             raise cancellation
         return result
+
+
+def _read_options(read: _LocationRead | None) -> dict[str, Any]:
+    if read is None:
+        return {}
+    return {"backup_config": read.backup_config, "no_lock": read.no_lock}
+
+
+def _read_error(repository: str, reason: str) -> ServiceError:
+    return ServiceError("location_read_failed", f"Could not read {repository}: {reason}", 502)

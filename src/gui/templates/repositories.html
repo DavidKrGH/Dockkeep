@@ -1,13 +1,30 @@
 {% extends "base.html" %}
-{% from "_macros.html" import alert_config_error, help_link %}
+{% from "_macros.html" import alert_config_error, credential_field, help_link, location_users %}
 {% block title %}Repositories - Dockkeep{% endblock %}
+
+{% macro location_password_form(location, result_id) %}
+<form method="post"
+      action="{{ location.refresh_url }}"
+      class="location-password-form{% if location.needs_password %} is-needed{% endif %}"
+      hx-post="{{ location.refresh_url }}"
+      hx-target="#{{ result_id }}"
+      hx-swap="innerHTML"
+      hx-disabled-elt="find button[type=submit]">
+  {% call credential_field(location.credential_field, location.reset_url) %}
+  <button type="submit" class="btn {{ 'btn-primary' if location.needs_password else 'btn-secondary' }} btn-sm">
+    <span class="htmx-hide-on-request">{{ "Refresh" if location.is_read else "Read location" }}</span>
+    <span class="htmx-indicator">Reading...</span>
+  </button>
+  {% endcall %}
+</form>
+{% endmacro %}
 
 {% block content %}
 <div class="page-header">
   <div class="page-heading">
     <h1 class="page-title">Repositories</h1>
     <p class="page-subtitle">
-      Repository locations discovered from the AppData cache.
+      Every location of your repositories, with the snapshots it held when it was last read.
       {{ help_link("repositories", "Help: repositories and refresh") }}
     </p>
   </div>
@@ -39,76 +56,92 @@
         {{ repository.locations | length }} location{% if repository.locations | length != 1 %}s{% endif %}
       </span>
     </div>
-    {% if repository.locations %}
-    <div class="list-scroll">
-      <table class="data-table list-table">
-        <thead>
-          <tr>
-            <th>Used by</th>
-            <th>Location</th>
-            <th class="text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for location in repository.locations %}
-          <tr>
-            <td>
-              {% if location.config_refs %}
-              <div class="repository-config-list">
-                {% for ref in location.config_refs %}
-                <span class="badge badge-success">{{ ref.job }}: {{ ref.backup }}</span>
-                {% endfor %}
-              </div>
-              {% else %}
-              <span class="badge badge-neutral">{{ location.label }}</span>
-              {% endif %}
-            </td>
-            <td class="list-cell-mono break-all">
-              <a href="{{ location.view_url }}" class="text-link">{{ location.display_repository }}</a>
-            </td>
-            <td class="text-right">
-              <div class="list-actions">
-                <a href="{{ location.view_url }}" class="btn btn-secondary btn-sm">Snapshots</a>
-                {% if not location.is_active %}
-                <button type="button"
-                        class="btn btn-secondary btn-sm"
-                        data-open-dialog="merge-location-dialog-{{ location.location_id }}">
-                  Merge
-                </button>
-                {% endif %}
-                <form method="post"
-                      action="{{ location.delete_url }}"
-                      hx-post="{{ location.delete_url }}"
-                      hx-swap="none"
-                      hx-disabled-elt="find button"
-                      hx-confirm="Really delete location '{{ location.display_repository }}'?"
-                      hx-on::after-request="window.location.reload()">
-                  <input type="hidden" name="repository_id" value="{{ location.repository_id }}">
-                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                </form>
-              </div>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+    {% for location in repository.locations %}
+    {% set result_id = "location-result-" ~ location.element_id %}
+    <div class="repository-location">
+      <div class="repository-location-head">
+        <div class="repository-location-info">
+          {% if location.is_read %}
+          <a href="{{ location.view_url }}" class="text-link repository-location-path">{{ location.display_repository }}</a>
+          {% else %}
+          <span class="repository-location-path">{{ location.display_repository }}</span>
+          {% endif %}
+          <div class="credential-panel-info">
+            {{ location_users(location.users) }}
+            {% if location.needs_password %}<span class="badge badge-warning">Password needed</span>{% endif %}
+            {% if not location.is_read %}
+            <span class="credential-panel-note">Not read yet</span>
+            {% elif location.last_read_at %}
+            <span class="credential-panel-note">Last read: {{ location.last_read_at | format_datetime }}</span>
+            {% endif %}
+          </div>
+        </div>
+        <div class="list-actions">
+          {% if location.is_read %}
+          <a href="{{ location.view_url }}" class="btn btn-secondary btn-sm">Snapshots</a>
+          {% if not location.is_active and location.merge_targets %}
+          <button type="button"
+                  class="btn btn-secondary btn-sm"
+                  data-open-dialog="merge-location-dialog-{{ location.location_id }}">
+            Merge
+          </button>
+          {% endif %}
+          <form method="post"
+                action="{{ location.delete_url }}"
+                hx-post="{{ location.delete_url }}"
+                hx-swap="none"
+                hx-disabled-elt="find button"
+                hx-confirm="Really delete location '{{ location.display_repository }}'?"
+                hx-on::after-request="window.location.reload()">
+            <input type="hidden" name="repository_id" value="{{ location.repository_id }}">
+            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+          </form>
+          {% elif not location.needs_password %}
+          <form method="post"
+                action="{{ location.refresh_url }}"
+                hx-post="{{ location.refresh_url }}"
+                hx-target="#{{ result_id }}"
+                hx-swap="innerHTML"
+                hx-disabled-elt="find button">
+            <button type="submit" class="btn btn-secondary btn-sm">
+              <span class="htmx-hide-on-request">Read location</span>
+              <span class="htmx-indicator">Reading...</span>
+            </button>
+          </form>
+          {% endif %}
+        </div>
+      </div>
+      {% if location.needs_password %}
+      {{ location_password_form(location, result_id) }}
+      {% else %}
+      {% set field = location.credential_field %}
+      <details class="location-password">
+        <summary>
+          <span class="credential-field-label">Password</span>
+          <span>{{ {"password_env": "Environment variable", "password_file": "Password file"}.get(field.mode, "Direct password") }}</span>
+          {% if field.value %}<span class="location-password-value">{{ field.value }}</span>{% endif %}
+          <span>&middot; {{ "from " ~ field.origin if field.from_job else "set for this location" }}</span>
+          <span class="text-link">Change</span>
+        </summary>
+        {{ location_password_form(location, result_id) }}
+      </details>
+      {% endif %}
+      <div id="{{ result_id }}" class="location-read-result"></div>
     </div>
-    {% else %}
-    <div class="px-5 py-4 text-sm text-slate-500 dark:text-slate-400">No locations stored.</div>
-    {% endif %}
+    {% endfor %}
   </section>
   {% endfor %}
 </div>
 {% for repository in repositories %}
   {% for location in repository.locations %}
-    {% if not location.is_active %}
+    {% if not location.is_active and location.merge_targets %}
 <dialog id="merge-location-dialog-{{ location.location_id }}" class="modal-dialog modal-dialog-wide">
   <form method="post" action="{{ location.merge_url }}"
         class="modal-card"
         hx-post="{{ location.merge_url }}"
-        hx-swap="none"
-        hx-disabled-elt="find button"
-        hx-on::after-request="window.location.reload()">
+        hx-target="find .merge-result"
+        hx-swap="innerHTML"
+        hx-disabled-elt="find button[type=submit]">
     <div class="modal-header">
       <h2 class="modal-title">Merge repository location</h2>
       <button type="button"
@@ -122,7 +155,8 @@
       <p class="merge-info">
         <span class="info-icon" aria-hidden="true">&#9432;</span>
         Moves all artifacts and statistics from this location to the selected target location.
-        This location will be removed afterwards. This cannot be undone.
+        This location will be removed afterwards. This cannot be undone. The target is then read
+        again, so that its list shows only the snapshots it really holds.
       </p>
       <div>
         <label class="form-label" for="merge-target-{{ location.location_id }}">Target location</label>
@@ -137,6 +171,7 @@
         </select>
       </div>
       <input type="hidden" name="repository_id" value="{{ location.repository_id }}">
+      <div class="merge-result"></div>
     </div>
     <div class="modal-actions">
       <button type="button"
@@ -144,7 +179,10 @@
               data-close-dialog="merge-location-dialog-{{ location.location_id }}">
         Cancel
       </button>
-      <button type="submit" class="btn btn-danger">Merge location</button>
+      <button type="submit" class="btn btn-danger">
+        <span class="htmx-hide-on-request">Merge location</span>
+        <span class="htmx-indicator">Merging...</span>
+      </button>
     </div>
   </form>
 </dialog>
@@ -154,7 +192,7 @@
 {% elif not config_error %}
 <div class="empty-state">
   <p class="text-sm mb-2">No repository data has been cached yet.</p>
-  <p class="text-xs mb-4">Run a backup or refresh the cache after configuring a backup job.</p>
+  <p class="text-xs mb-4">Run a backup, or refresh to read the repositories and off-site copies in your configuration.</p>
   <div class="form-actions justify-center">
     <form method="post"
           action="/repositories/refresh"
@@ -171,4 +209,8 @@
   </div>
 </div>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', path='/js/credential-field.js') }}?v={{ asset_version }}" defer></script>
 {% endblock %}

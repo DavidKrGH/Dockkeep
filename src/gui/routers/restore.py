@@ -5,9 +5,10 @@ from typing import TypeVar
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse
 
-from ...models.resolved_config import ResolvedBackupConfig
 from ...services.errors import ServiceError
+from ...services.location_access import CredentialInput, LocationAccess
 from ._helpers import (
+    CredentialForm,
     ResourceName,
     fragment_response,
     get_services,
@@ -33,61 +34,26 @@ def _restore_status_response(
     return response
 
 
-# Synthetic identity used for ``RestoreRequest.job``/``.backup`` when a restore
-# runs on ad-hoc, never-persisted credentials (no active config, no donor
-# config exists anywhere for the location's repository identity). These are
-# pure display/identity labels surfaced in run history and logs. This value is
-# reserved in config validation so it cannot collide with a real user job.
-_ADHOC_JOB_NAME = "__dockkeep_adhoc_restore__"
-
-
-async def _resolve_restore_identity(
+async def _resolve_restore_access(
     request: Request,
     job_name: str,
     backup_name: str,
     location_id: str,
-    *,
-    adhoc_password: str | None,
-    adhoc_password_env: str | None,
-    adhoc_password_file: str | None,
-) -> tuple[str, str, ResolvedBackupConfig | None]:
-    """Resolve the (job, backup, resolved_backup) identity for a restore request.
+    entered: CredentialInput | None,
+) -> tuple[str, str, LocationAccess | None]:
+    """Resolve what a restore reads from and under which name it is recorded.
 
     When ``location_id`` is given, it is the sole source of truth: any
     client-supplied ``job_name``/``backup_name`` form fields are ignored and
-    identity is re-resolved fresh via the repository browser service. When
-    ``location_id`` is empty, behavior is unchanged: the plain form fields
-    are used and no override config is applied.
-
-    If no active config and no donor config exist for the location, the
-    caller-supplied ad-hoc credential fields (at most one of which may be
-    set) are used to build a transient, never-persisted config instead of
-    raising a hard error. If none of them are set either, the existing
-    controlled ``no_credentials`` error is raised.
+    the location is resolved fresh, together with the submitted password field.
+    Otherwise the plain form fields name a configured backup.
     """
     if not location_id:
         return job_name, backup_name, None
-    repository_browser_service = get_services(request).repository_browser_service
-    resolved = await asyncio.to_thread(
-        repository_browser_service.resolve_backup_config_for_location, location_id
+    access = await asyncio.to_thread(
+        get_services(request).repository_browser_service.location_access, location_id, entered
     )
-    if resolved is not None:
-        return resolved
-    if adhoc_password is None and adhoc_password_env is None and adhoc_password_file is None:
-        raise ServiceError(
-            "no_credentials",
-            "No configured backup currently provides credentials for this location; "
-            "provide a password to proceed",
-            409,
-        )
-    adhoc_backup = await asyncio.to_thread(
-        repository_browser_service.build_adhoc_backup_config,
-        location_id,
-        password=adhoc_password,
-        password_env=adhoc_password_env,
-        password_file=adhoc_password_file,
-    )
-    return _ADHOC_JOB_NAME, location_id, adhoc_backup
+    return access.job, access.name, access
 
 
 @router.post("/preview", response_class=HTMLResponse)
@@ -103,19 +69,11 @@ async def preview_restore(
     exclude_patterns: str = Form(""),
     target: str = Form(""),
     overwrite: bool = Form(False),
-    adhoc_password: str = Form(""),
-    adhoc_password_env: str = Form(""),
-    adhoc_password_file: str = Form(""),
+    entered: CredentialForm = None,
 ) -> HTMLResponse:
     try:
-        job_name, backup_name, resolved_backup = await _resolve_restore_identity(
-            request,
-            job_name,
-            backup_name,
-            location_id,
-            adhoc_password=_optional_text(adhoc_password),
-            adhoc_password_env=_optional_text(adhoc_password_env),
-            adhoc_password_file=_optional_text(adhoc_password_file),
+        job_name, backup_name, access = await _resolve_restore_access(
+            request, job_name, backup_name, location_id, entered
         )
         preview = await _await_request_bound_preview(
             request,
@@ -129,7 +87,7 @@ async def preview_restore(
                 exclude_patterns=_parse_lines(exclude_patterns),
                 target=_optional_text(target),
                 overwrite=overwrite,
-                resolved_backup=resolved_backup,
+                access=access,
             ),
         )
     except ServiceError as exc:
@@ -155,19 +113,11 @@ async def start_restore(
     exclude_patterns: str = Form(""),
     target: str = Form(""),
     overwrite: bool = Form(False),
-    adhoc_password: str = Form(""),
-    adhoc_password_env: str = Form(""),
-    adhoc_password_file: str = Form(""),
+    entered: CredentialForm = None,
 ) -> HTMLResponse:
     try:
-        job_name, backup_name, resolved_backup = await _resolve_restore_identity(
-            request,
-            job_name,
-            backup_name,
-            location_id,
-            adhoc_password=_optional_text(adhoc_password),
-            adhoc_password_env=_optional_text(adhoc_password_env),
-            adhoc_password_file=_optional_text(adhoc_password_file),
+        job_name, backup_name, access = await _resolve_restore_access(
+            request, job_name, backup_name, location_id, entered
         )
         record = await get_services(request).restore_service.start_restore(
             job_name,
@@ -179,7 +129,7 @@ async def start_restore(
             exclude_patterns=_parse_lines(exclude_patterns),
             target=_optional_text(target),
             overwrite=overwrite,
-            resolved_backup=resolved_backup,
+            access=access,
         )
     except ServiceError as exc:
         return service_error_to_fragment(request, exc)

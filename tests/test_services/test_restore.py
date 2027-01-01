@@ -14,6 +14,7 @@ from src.core.subprocesses import StreamedCommandResult
 from src.services.appdata_schema import utc_rfc3339
 from src.services.config import ConfigService
 from src.services.errors import ConfigServiceError, ServiceError
+from src.services.location_access import access_for_backup
 from src.services.restore import (
     RestoreCommand,
     RestoreMode,
@@ -533,11 +534,10 @@ def test_restore_revalidates_target_after_parent_symlink_race(tmp_path: Path) ->
         with patch("src.services.restore.stream_command", run_command):
             result = await _run_restore_command(
                 command=command,
-                backup=backup,
+                access=access_for_backup("demo", "local", backup),
                 job_name="demo",
                 log_level="INFO",
                 log_base_dir=tmp_path / "logs",
-                timeout=30,
                 restore_base_dir=restore_base.resolve(strict=False),
             )
 
@@ -1568,13 +1568,15 @@ def _override_backup_config(service: RestoreService, *, repository: str) -> Any:
     """Build a donor-style override config: same credentials, different repository path."""
     config = service._config_service.load_active_config()
     donor_backup = config.jobs["demo"].backup["local"]
-    return donor_backup.model_copy(update={"repository": repository})
+    return access_for_backup(
+        "demo", "local", donor_backup.model_copy(update={"repository": repository})
+    )
 
 
 def test_restore_preview_uses_override_repository_instead_of_job_backup_config(
     tmp_path: Path,
 ) -> None:
-    """preview_restore(resolved_backup=...) must build the command against the override path."""
+    """preview_restore(access=...) must build the command against the override path."""
     service = _service(tmp_path, repository="/repo/secret-value")
     override = _override_backup_config(service, repository="/repo/donor-target")
     run_command = AsyncMock(return_value=_mock_result())
@@ -1586,7 +1588,7 @@ def test_restore_preview_uses_override_repository_instead_of_job_backup_config(
             "local",
             "abcdef1234567890",
             mode="pattern",
-            resolved_backup=override,
+            access=override,
         )
 
     assert preview.ok is True
@@ -1601,7 +1603,7 @@ def test_restore_start_executes_against_override_repository_not_config_lookup(
 ) -> None:
     """Regression test for the _execute() re-derivation bug.
 
-    start_restore(resolved_backup=...) must thread the override all the way
+    start_restore(access=...) must thread the override all the way
     into the actual asynchronous restic invocation, not just the dry-run
     preview path. Before the fix, ``_execute()`` re-derived
     ``config.jobs[request.job].backup[request.backup]`` and silently
@@ -1620,7 +1622,7 @@ def test_restore_start_executes_against_override_repository_not_config_lookup(
                 "abcdef1234567890",
                 mode="pattern",
                 dry_run=True,
-                resolved_backup=override,
+                access=override,
             )
             return await _wait_for_restore(service, record.restore_id)
 
@@ -1634,7 +1636,7 @@ def test_restore_start_executes_against_override_repository_not_config_lookup(
 
 
 def test_restore_start_without_override_uses_config_lookup_as_before(tmp_path: Path) -> None:
-    """Without resolved_backup (the default), behavior is unchanged: config wins."""
+    """Without access (the default), behavior is unchanged: config wins."""
     service = _service(tmp_path, repository="/repo/secret-value")
     run_command = AsyncMock(return_value=_mock_result("restored"))
 

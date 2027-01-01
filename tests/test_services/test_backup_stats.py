@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import ParamSpec, TypeVar
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -182,86 +182,6 @@ def test_get_all_backup_stats_returns_empty_when_no_config_service() -> None:
     store.resolve_location.assert_not_called()
 
 
-def test_refresh_all_backup_stats_refreshes_each_configured_backup(tmp_path: Path) -> None:
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        """
-[jobs.j.backup.p]
-repository = "/repo-p"
-sources = ["/data"]
-password = "secret-value"
-
-[jobs.j.backup.q]
-repository = "/repo-q"
-sources = ["/data"]
-password = "secret-value"
-""".strip(),
-        encoding="utf-8",
-    )
-    service = BackupStatsService(MagicMock(), config_service=ConfigService(config_path))
-    service.refresh_backup_stats = AsyncMock()  # type: ignore[method-assign]
-
-    asyncio.run(service.refresh_all_backup_stats())
-
-    service.refresh_backup_stats.assert_has_calls(
-        [call("j", "p"), call("j", "q")],
-        any_order=True,
-    )
-    assert service.refresh_backup_stats.call_count == 2
-
-
-def test_refresh_all_backup_stats_isolates_errors_per_backup(tmp_path: Path) -> None:
-    config_path = tmp_path / "config.toml"
-    config_path.write_text(
-        """
-[jobs.j.backup.p]
-repository = "/repo-p"
-sources = ["/data"]
-password = "secret-value"
-
-[jobs.j.backup.q]
-repository = "/repo-q"
-sources = ["/data"]
-password = "secret-value"
-""".strip(),
-        encoding="utf-8",
-    )
-    service = BackupStatsService(MagicMock(), config_service=ConfigService(config_path))
-
-    async def _flaky(job: str, backup: str) -> dict[str, object] | None:
-        if backup == "p":
-            raise RuntimeError("unreachable repository")
-        return {"job": job, "backup": backup}
-
-    service.refresh_backup_stats = AsyncMock(side_effect=_flaky)  # type: ignore[method-assign]
-
-    asyncio.run(service.refresh_all_backup_stats())
-
-    assert service.refresh_backup_stats.call_count == 2
-
-
 def test_refresh_all_backup_stats_returns_when_no_config_service() -> None:
     service = BackupStatsService(MagicMock())
     asyncio.run(service.refresh_all_backup_stats())
-
-
-def test_refresh_backup_stats_delegates_to_collector() -> None:
-    store = MagicMock()
-    collector = MagicMock()
-    collected = {"job": "j", "backup": "p", "snapshots_count": 3}
-    collector.collect_and_store_async = AsyncMock(return_value=collected)
-    service = BackupStatsService(store, collector)
-
-    result = asyncio.run(service.refresh_backup_stats("j", "p"))
-
-    collector.collect_and_store_async.assert_awaited_once_with("j", "p")
-    assert result == collected
-
-
-def test_refresh_backup_stats_returns_none_without_collector() -> None:
-    store = MagicMock()
-    service = BackupStatsService(store)
-
-    result = asyncio.run(service.refresh_backup_stats("j", "p"))
-
-    assert result is None
