@@ -6,19 +6,18 @@ import logging
 import queue
 import threading
 import tomllib
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from ..core.job_runner import BackupRunStatsContext
 from ..core.locking import lock_dir as default_lock_dir
 from ..models.resolved_config import ResolvedAppConfig
 from ..utils.logging import log_base_dir as default_log_base_dir
 from ..utils.validation import load_config
-from .cron import SHUTDOWN_TIMEOUT, CronScheduler
+from .cron import SHUTDOWN_TIMEOUT, BackupCallback, CronScheduler, RcloneCallback
 from .status import SchedulerStatusError, SchedulerStatusReader, SchedulerStatusWriter
 
 logger = logging.getLogger(__name__)
@@ -53,11 +52,9 @@ class SchedulerOwnerManager:
         scheduler_join_timeout: int | None = None,
         status_writer: SchedulerStatusWriter | None = None,
         appdata_dir: Path | None = None,
-        on_backup_success: (
-            Callable[[str, str, BackupRunStatsContext], Awaitable[object]] | None
-        ) = None,
+        on_backup_success: BackupCallback | None = None,
         is_known_repository: Callable[[str], bool] | None = None,
-        on_rclone_success: Callable[[str, str], Awaitable[object]] | None = None,
+        on_rclone_success: RcloneCallback | None = None,
     ) -> None:
         """Initialize the manager."""
         self.config_path = config_path

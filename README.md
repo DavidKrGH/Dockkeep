@@ -573,7 +573,10 @@ That gives you a useful compromise:
 - the scheduler treats UI saves and hand edits the same way. It reloads a valid
   file on its next check, keeps the last valid configuration active if a save is
   invalid, and every run uses the configuration snapshot that was active when it
-  started.
+  started. This includes repository ID checks, statistics and snapshot reads
+  after a backup or upload. A manual *Refresh* uses the latest saved configuration.
+  Password files stay external. A run keeps the file path and Restic reads its
+  current contents each time.
 
 A complete annotated example lives in
 [`docs/example_config_file.toml`](docs/example_config_file.toml). This README
@@ -776,6 +779,11 @@ as one. The Repositories page lists it in the same card as the original once it 
 jobs use the two, and shows for every location which tasks use it as backup,
 Rclone source, or Rclone target. Tasks that copy ordinary files do not appear.
 
+- **Keep the leading slash when it matters.** On local and SFTP remotes,
+  `remote:backup` and `remote:/backup` can point to different directories.
+  Dockkeep lists them separately. The Restic spelling `rclone:remote:/backup`
+  refers to the same location as `remote:/backup`. Both path variants share a
+  lock because some backends treat them as aliases.
 - **Each location has its own snapshot list.** Dockkeep reads it at the target
   after every successful Rclone run and when you press *Refresh*. If reading
   fails, the upload still counts as successful and the reason is in the job log.
@@ -786,8 +794,12 @@ Rclone source, or Rclone target. Tasks that copy ordinary files do not appear.
 - **Passwords come from your backups.** Dockkeep uses the backup whose repository
   is copied there, and tries further known passwords if the first does not fit.
   Every location has a password field to use a different variable, file, or
-  password. A working variable or file is remembered for that location; a typed
-  password is never stored, so reading after an Rclone run cannot use it.
+  password. After a successful live read, restore preview, dry run or restore,
+  Dockkeep remembers the variable name or file path for that location until
+  you reset it. A typed password lasts for one request. A cached directory
+  listing never confirms a password. Dockkeep checks the file identity, size
+  and timestamps before reusing a listing. On filesystems with coarse or stale
+  metadata, use *Refresh* to verify a changed password directly with Restic.
 
 A Restic repository can have several passwords (`restic key add`), and Rclone
 copies them along. After you change a password, the copy still needs the old one
@@ -1180,6 +1192,32 @@ docker exec dockkeep rclone listremotes
 docker compose pull
 docker compose up -d
 ```
+
+**Upgrading from v1.2.0 or earlier.** Back up the AppData directory first, with Dockkeep
+stopped so that the copy is complete. To return to the old version later, restore
+this copy:
+
+```bash
+docker compose stop
+sudo cp -a ./appdata ./appdata-backup
+```
+
+Never open the same AppData with the old and the new version at the same time.
+On first start, Dockkeep updates stored Rclone locations once, in a transaction.
+It keeps run history, IDs, statistics, snapshot links and password references with
+their recorded paths. While it runs, a temporary copy `appdata.db.pre-location.bak`
+needs as much space as the database. Dockkeep deletes it after a successful update.
+If the update fails, the original data stays unchanged and the copy is kept.
+Installations without Rclone locations need neither the update nor the copy.
+
+If v1.2.0 combined two paths, only the last recorded spelling is available.
+Dockkeep keeps the history there. It cannot reconstruct which observations
+belonged to the other path. Press *Refresh* on **Repositories** to read each
+configured location separately and re-enter a reference if needed. References
+without a recorded path are preserved separately in AppData and remain unused.
+For safety, `auto_init` treats each unresolved spelling as potentially occupied
+until Dockkeep reads an existing repository there. To create a genuinely new
+repository, verify the path first and initialize it manually or use a new path.
 
 Your configuration and repositories are untouched by upgrades. `appdata.db`
 carries a schema generation marker: when a release changes that generation,

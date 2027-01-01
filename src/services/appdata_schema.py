@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
+
+from .location_migration import MIGRATION_KEY, migrate_locations, migration_done
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_GENERATION_KEY = "schema_generation"
 SCHEMA_GENERATION = "run_mode_v1"
@@ -186,8 +191,12 @@ def connect_appdata_db(db_path: Path) -> sqlite3.Connection:
         isolation_level=None,
     )
     conn.row_factory = sqlite3.Row
-    configure_connection(conn)
-    ensure_appdata_schema(conn)
+    try:
+        configure_connection(conn)
+        ensure_appdata_schema(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -221,6 +230,19 @@ def ensure_appdata_schema(conn: sqlite3.Connection) -> None:
     with _INIT_LOCK:
         if not _has_current_generation(conn) or not _has_target_schema(conn):
             _reset_schema(conn)
+        if not migration_done(conn):
+            with _transaction(conn):
+                backup = migrate_locations(conn)
+            if backup is not None:
+                _delete_migration_backup(backup)
+
+
+def _delete_migration_backup(backup: Path) -> None:
+    """Delete the safety copy of a committed migration. A leftover copy is harmless."""
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not delete the migration backup %s", backup, exc_info=True)
 
 
 def _has_current_generation(conn: sqlite3.Connection) -> bool:
@@ -258,9 +280,12 @@ def _reset_schema(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = OFF")
     try:
         with _transaction(conn):
+            if _has_current_generation(conn) and _has_target_schema(conn):
+                return
             for table in _tables_to_drop(conn):
                 conn.execute(f'DROP TABLE IF EXISTS "{table}"')
             _create_schema(conn)
+            conn.execute("INSERT INTO appdata_meta (key, value) VALUES (?, '1')", (MIGRATION_KEY,))
             conn.execute(
                 """
                 INSERT INTO appdata_meta (key, value)
@@ -307,7 +332,8 @@ def _tables_to_drop(conn: sqlite3.Connection) -> list[str]:
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(f"""
+    # executescript would commit the writer transaction before creating the tables.
+    schema = f"""
         CREATE TABLE appdata_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -464,7 +490,10 @@ def _create_schema(conn: sqlite3.Connection) -> None:
             ON repository_stats_points (location_id);
         CREATE INDEX idx_repository_stats_points_collected_at
             ON repository_stats_points (collected_at);
-    """)
+    """
+    for statement in schema.split(";"):
+        if statement.strip():
+            conn.execute(statement)
 
 
 def _sql_values(values: tuple[str, ...]) -> str:

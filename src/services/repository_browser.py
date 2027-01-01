@@ -25,6 +25,7 @@ from .location_access import (
     RESTIC_WRONG_PASSWORD,
     CredentialFieldView,
     CredentialInput,
+    CredentialMode,
     LocationAccess,
     LocationAccessService,
     PasswordCandidate,
@@ -192,7 +193,7 @@ class RepositoryBrowserService:
         self._backup_artifact_store = backup_artifact_store
         self._backup_stats_service = backup_stats_service
         self._location_access = LocationAccessService(config_service, backup_artifact_store)
-        self._entered_credentials_salt = os.urandom(16)
+        self._credentials_salt = os.urandom(16)
         self._browse_cache: dict[_BrowseCacheKey, tuple[float, ResticLsResult]] = {}
         self._browse_index_groups: dict[str, BrowseIndexGroup] = {}
         self._browse_index_sequence = 0
@@ -298,21 +299,54 @@ class RepositoryBrowserService:
         page: int = 1,
         entered: CredentialInput | None = None,
     ) -> LocationBrowseView:
+        return await self._browse(location_id, snapshot_id, path, page, entered, recursive=False)
+
+    async def prefetch_location_snapshot_view(
+        self,
+        *,
+        location_id: str,
+        snapshot_id: str,
+        path: str = "/",
+        page: int = 1,
+        entered: CredentialInput | None = None,
+    ) -> LocationBrowseView:
+        """Recursively prefetch one snapshot subtree into the process-local browse cache."""
+        return await self._browse(location_id, snapshot_id, path, page, entered, recursive=True)
+
+    async def _browse(
+        self,
+        location_id: str,
+        snapshot_id: str,
+        path: str,
+        page: int,
+        entered: CredentialInput | None,
+        *,
+        recursive: bool,
+    ) -> LocationBrowseView:
         snapshot_id = _validate_snapshot_id(snapshot_id)
         normalized_path = _validate_snapshot_path(path)
         page = _validate_page(page)
         base_view = self._browse_base_view(location_id, snapshot_id, normalized_path, page)
         try:
             access = await self._browse_access(location_id, entered)
-            candidate, result = await access.open(
-                lambda item: self._cached_restic_ls(access, item, snapshot_id, normalized_path),
+            for candidate in access.candidates:
+                password_file = candidate.credentials.password_file
+                if password_file is not None and not candidate.is_usable:
+                    self._discard_file_listings(password_file)
+            _, result = await access.open(
+                lambda item: self._cached_restic_ls(
+                    access, item, snapshot_id, normalized_path, recursive=recursive
+                ),
                 lambda value: value.wrong_password,
             )
         except ServiceError as exc:
+            if entered and entered.mode == CredentialMode.PASSWORD_FILE:
+                self._discard_file_listings(entered.value)
             return _failed_browse_view(base_view, _error(exc.code, exc.message))
         if not result.ok:
             return _failed_browse_view(base_view, result.error)
-        await asyncio.to_thread(self._location_access.remember_accepted, access, candidate)
+        if recursive:
+            base_view = self._browse_base_view(location_id, snapshot_id, normalized_path, page)
 
         all_entries = result.entries
         total_entries = len(all_entries)
@@ -360,46 +394,6 @@ class RepositoryBrowserService:
             },
         )
 
-    async def prefetch_location_snapshot_view(
-        self,
-        *,
-        location_id: str,
-        snapshot_id: str,
-        path: str = "/",
-        page: int = 1,
-        entered: CredentialInput | None = None,
-    ) -> LocationBrowseView:
-        """Recursively prefetch one snapshot subtree into the process-local browse cache."""
-        snapshot_id = _validate_snapshot_id(snapshot_id)
-        normalized_path = _validate_snapshot_path(path)
-        page = _validate_page(page)
-        base_view = self._browse_base_view(location_id, snapshot_id, normalized_path, page)
-        try:
-            access = await self._browse_access(location_id, entered)
-            candidate, result = await access.open(
-                lambda item: _run_restic_ls_recursive(
-                    access.backup_config(item),
-                    snapshot_id,
-                    normalized_path,
-                    no_lock=access.no_lock,
-                ),
-                lambda value: value.wrong_password,
-            )
-        except ServiceError as exc:
-            return _failed_browse_view(base_view, _error(exc.code, exc.message))
-        if not result.ok:
-            return _failed_browse_view(base_view, result.error)
-        self._remember_recursive_browse_result(
-            self._browse_scope(access, candidate), snapshot_id, normalized_path, result
-        )
-        return await self.browse_location_snapshot_view(
-            location_id=location_id,
-            snapshot_id=snapshot_id,
-            path=normalized_path,
-            page=page,
-            entered=entered,
-        )
-
     async def _browse_access(
         self, location_id: str, entered: CredentialInput | None
     ) -> LocationAccess:
@@ -430,20 +424,47 @@ class RepositoryBrowserService:
             "indexed_bytes_limit": BROWSE_INDEX_CACHE_MAX_BYTES_TOTAL,
         }
 
-    def _browse_scope(self, access: LocationAccess, candidate: PasswordCandidate) -> str:
-        """Name the cache area of a listing.
+    def _file_prefix(self, path: str) -> str:
+        return hashlib.blake2b(path.encode(), key=self._credentials_salt).hexdigest() + ":"
 
-        An entered password gets its own area. Otherwise a wrong one would show
-        listings that another password had opened before.
-        """
-        if not access.is_entered:
-            return access.repository
+    def _discard_file_listings(self, path: str) -> None:
+        prefix = self._file_prefix(path)
+        for group in list(self._browse_index_groups.values()):
+            if group.scope.startswith(prefix):
+                self._remove_index_group(group.group_id)
+        for key in list(self._browse_cache):
+            if key[0].startswith(prefix):
+                del self._browse_cache[key]
+
+    def _browse_scope(self, access: LocationAccess, candidate: PasswordCandidate) -> str | None:
+        """Bind cached listings to the actual credentials, including file rotations."""
         credentials = candidate.credentials
+        path = credentials.password_file
+        version = None
+        prefix = ""
+        if path is not None:
+            try:
+                info = os.stat(path)
+            except OSError:
+                return None
+            if not candidate.is_usable:
+                return None
+            # With no inode or only whole-second timestamps, prefer a live listing.
+            if not info.st_ino or not (info.st_mtime_ns % 10**9 or info.st_ctime_ns % 10**9):
+                return None
+            prefix = self._file_prefix(path)
+            version = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        identity = [
+            access.repository,
+            credentials.password,
+            credentials.password_env,
+            path,
+            version,
+        ]
         digest = hashlib.blake2b(
-            json.dumps([credentials.password, credentials.password_file]).encode("utf-8"),
-            key=self._entered_credentials_salt,
+            json.dumps(identity).encode("utf-8"), key=self._credentials_salt
         ).hexdigest()
-        return f"{access.repository}#{digest}"
+        return prefix + digest
 
     async def _cached_restic_ls(
         self,
@@ -451,17 +472,50 @@ class RepositoryBrowserService:
         candidate: PasswordCandidate,
         snapshot_id: str,
         normalized_path: str,
+        *,
+        recursive: bool,
     ) -> ResticLsResult:
-        cache_key = (self._browse_scope(access, candidate), snapshot_id, normalized_path)
-        cached = self._get_browse_cache(cache_key)
-        if cached is not None:
-            return cached
+        scope = self._browse_scope(access, candidate)
+        if not recursive and scope is not None:
+            cached = self._get_browse_cache((scope, snapshot_id, normalized_path))
+            if cached is not None:
+                return cached
 
-        result = await _run_restic_ls(
-            access.backup_config(candidate), snapshot_id, normalized_path, no_lock=access.no_lock
-        )
-        if result.ok:
-            self._remember_browse_result(cache_key, result)
+        backup = access.backup_config(candidate)
+        index = None
+        if recursive:
+            index = await _run_restic_ls_recursive(
+                backup, snapshot_id, normalized_path, no_lock=access.no_lock
+            )
+            # Display this candidate's result directly, even if the index is evicted.
+            result = ResticLsResult(
+                index.ok,
+                index.directories.get(normalized_path, []),
+                index.error,
+                index.wrong_password,
+            )
+        else:
+            result = await _run_restic_ls(
+                backup, snapshot_id, normalized_path, no_lock=access.no_lock
+            )
+        if not result.ok:
+            return result
+        if scope != self._browse_scope(access, candidate):
+            if candidate.credentials.password_file is not None:
+                self._discard_file_listings(candidate.credentials.password_file)
+            return ResticLsResult(
+                False,
+                [],
+                _error(
+                    "credentials_changed", "The password file changed during the read. Try again."
+                ),
+            )
+        if scope is not None:
+            if index is not None:
+                self._remember_recursive_browse_result(scope, snapshot_id, normalized_path, index)
+            else:
+                self._remember_browse_result((scope, snapshot_id, normalized_path), result)
+        await asyncio.to_thread(self._location_access.remember_accepted, access, candidate)
         return result
 
     def _get_browse_cache(self, cache_key: _BrowseCacheKey) -> ResticLsResult | None:

@@ -16,6 +16,7 @@ from ..core.repository_locations import location_key as canonical_location_key
 from .appdata_schema import connect_appdata_db, immediate_tx, parse_appdata_datetime, utc_rfc3339
 from .backup_stats_helpers import compute_duration
 from .errors import ServiceError
+from .location_migration import LOCATION_STATE_META_PREFIX, PENDING_PREFIX
 from .run_history import (
     appdata_retention_count,
     appdata_retention_days,
@@ -29,7 +30,6 @@ DEFAULT_LOCATION_LIMIT = 10
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 REPOSITORY_IDENTITY_CHANGED = "repository_identity_changed"
 ARTIFACT_RETENTION_META_PREFIX = "repository_artifact_retention_date:"
-LOCATION_STATE_META_PREFIX = "repository_location_state:"
 
 
 class _MergeLocationNoOpError(Exception):
@@ -389,6 +389,18 @@ class RepositoryArtifactStore:
                 (backend, backend_repository_id),
             ).fetchone()
             return _row_dict(row) if row is not None else None
+
+    def requires_existing_repository(self, key: str) -> bool:
+        """Protect known locations and unresolved spellings from the v1.2.0 cache."""
+        with closing(self._connect()) as conn:
+            return (
+                conn.execute(
+                    "SELECT 1 FROM repository_locations WHERE repository_location_key = ? "
+                    "UNION ALL SELECT 1 FROM appdata_meta WHERE key = ?",
+                    (key, PENDING_PREFIX + key),
+                ).fetchone()
+                is not None
+            )
 
     def resolve_location(self, repository_location_key: str) -> dict[str, object] | None:
         with closing(self._connect()) as conn:
@@ -904,6 +916,9 @@ def upsert_location(
             repository_location_key,
             repository,
         ),
+    )
+    conn.execute(
+        "DELETE FROM appdata_meta WHERE key = ?", (PENDING_PREFIX + repository_location_key,)
     )
     row = conn.execute(
         """

@@ -1757,8 +1757,10 @@ def test_run_backup_run_id_wiring_depends_on_owner(
         if owner == "gui":
             assert mock_cls.call_args.kwargs["run_id"] == records[0].run_id
             assert mock_cls.call_args.kwargs["run_history_service"] is not None
-            assert mock_cls.call_args.kwargs["on_backup_success"] is on_backup_success
-            assert mock_cls.call_args.kwargs["on_rclone_success"] is on_backup_success
+            for name in ("on_backup_success", "on_rclone_success"):
+                callback = mock_cls.call_args.kwargs[name]
+                assert callback.func is on_backup_success
+                assert callback.keywords["config"] is scheduler.config
         else:
             assert mock_cls.call_args.kwargs["run_id"] is None
             assert mock_cls.call_args.kwargs["run_history_service"] is None
@@ -1793,8 +1795,10 @@ def test_run_workflow_run_id_wiring_depends_on_owner(
             await _drain_manager(scheduler._run_manager)
         if owner == "gui":
             assert mock_cls.call_args.kwargs["run_id"] == records[0].run_id
-            assert mock_cls.call_args.kwargs["on_backup_success"] is on_backup_success
-            assert mock_cls.call_args.kwargs["on_rclone_success"] is on_backup_success
+            for name in ("on_backup_success", "on_rclone_success"):
+                callback = mock_cls.call_args.kwargs[name]
+                assert callback.func is on_backup_success
+                assert callback.keywords["config"] is scheduler.config
         else:
             assert mock_cls.call_args.kwargs["run_id"] is None
             assert mock_cls.call_args.kwargs["on_backup_success"] is None
@@ -1843,8 +1847,10 @@ def test_run_rclone_run_id_wiring_depends_on_owner(tmp_path: Path, owner: str) -
             await _drain_manager(scheduler._run_manager)
         if owner == "gui":
             assert mock_cls.call_args.kwargs["run_id"] == records[0].run_id
-            assert mock_cls.call_args.kwargs["on_backup_success"] is on_backup_success
-            assert mock_cls.call_args.kwargs["on_rclone_success"] is on_backup_success
+            for name in ("on_backup_success", "on_rclone_success"):
+                callback = mock_cls.call_args.kwargs[name]
+                assert callback.func is on_backup_success
+                assert callback.keywords["config"] is scheduler.config
         else:
             assert mock_cls.call_args.kwargs["run_id"] is None
             assert mock_cls.call_args.kwargs["on_backup_success"] is None

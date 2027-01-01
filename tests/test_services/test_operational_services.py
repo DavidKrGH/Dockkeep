@@ -341,6 +341,7 @@ def test_database_inspection_system_meta_table_is_explicitly_viewable(tmp_path: 
     assert table_view["show_system_overview"] is False
     assert table_view["table"]["name"] == "appdata_meta"
     assert table_view["table"]["rows"] == [
+        {"key": "rclone_location_keys_v2", "value": "1"},
         {"key": "repository_artifact_retention_date:repo-1", "value": "2026-07-01"},
         {"key": "schema_generation", "value": "run_mode_v1"},
     ]
@@ -2565,7 +2566,7 @@ class _RecordingStatsCollector:
         pass
 
     async def collect_and_store_async(
-        self, job: str, backup: str, context: BackupRunStatsContext
+        self, job: str, backup: str, context: BackupRunStatsContext, *, config: object
     ) -> None:
         self.calls.append((job, backup, context))
 

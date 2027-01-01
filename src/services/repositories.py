@@ -192,8 +192,11 @@ class RepositoryService:
         *,
         timeout: int | None = None,
         timeout_env_hint: str | None = None,
+        backup_config: ResolvedBackupConfig | None = None,
     ) -> str | None:
-        _, backup = self._backup(job_name, backup_name)
+        backup = backup_config
+        if backup is None:
+            _, backup = self._backup(job_name, backup_name)
         result = await self.read_repository_config_async(
             backup,
             timeout=_stats_timeout(timeout),
