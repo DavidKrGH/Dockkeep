@@ -58,6 +58,9 @@ def test_password_backups_prefer_own_then_same_job_then_nearest() -> None:
     assert locations["rclone:Dav:App"].repository == "rclone:Dav:App"
     # Ueber mehrere Aufgaben hinweg erreichbar.
     assert locations["rclone:S3:App"].backups == (("Aaa", "Main"), ("App", "Main"))
+    assert locations["rclone:S3:App"].connected == ("rclone:Dav:App", "local:/backups/App")
+    # Die Quelle steht vor der gleich weit entfernten zweiten Kopie.
+    assert locations["rclone:Dav:App"].connected == ("local:/backups/App", "rclone:S3:App")
 
 
 def test_endpoint_comparison_does_not_need_existing_paths() -> None:

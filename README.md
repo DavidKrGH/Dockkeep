@@ -801,8 +801,9 @@ Limits:
 - A task counts as copying ordinary files if no backup in the configuration leads
   to its source or target, unless the location was read before.
 - A task's `extra_rclone_args` are not used for reading.
-- A location that was never readable has no entry. The reason is in the log. If
-  only the password is missing, a *Password needed* card asks for it.
+- Until a location was read for the first time, it is marked *Not read yet* and
+  listed with the repository it is copied from. If reading fails, the reason is in
+  the log. If no known password fits, the location is marked *Password needed*.
 - The protection that refuses a sync from a missing repository still only looks at
   backups in the same job.
 
@@ -1310,7 +1311,7 @@ history, this container — is convenience.
 | Stats timeout after a successful backup | Raise `DK_STATS_TIMEOUT` (default 600 s per follow-up `restic stats`/`snapshots` call). Large repositories need more. |
 | Restore browser times out | Raise `DK_BROWSE_TIMEOUT` (default 30 s per `restic ls`, 120 s for `rclone:` repositories). |
 | "None of the known passwords opens …" | The location has another password than your backups, often because it was changed and the copy is older. Enter the previous password in the field of that location. |
-| Off-site copy missing on the Repositories page | It was never read. Press *Refresh* and check `/logs/_system/`. A backup must write to the source of the Rclone task. |
+| Off-site copy missing or *Not read yet* on the Repositories page | For *Not read yet*, press *Refresh* and check `/logs/_system/`. If it is missing: a backup must write to the source of the Rclone task. |
 | Hook does not run | Absolute path under `/scripts`, executable, with a shebang? Inline commands need `DK_ALLOW_INLINE_HOOKS=true`. Hooks never run in dry runs. |
 | Permission errors on mounts | With `PUID`/`PGID` set, the host directories must be readable and writable by that UID/GID; Dockkeep does not chown them. |
 | `appdata.db` keeps growing | Retention is off by default — set `DK_APPDATA_RETENTION_DAYS` and/or `DK_APPDATA_RETENTION_COUNT`. |

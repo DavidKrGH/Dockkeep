@@ -422,10 +422,11 @@
     <h2 class="help-section-title">Repositories, snapshots, and refresh</h2>
     <p class="help-copy">
       The Repositories page groups by the physical Restic repository, not by configuration: several backups
-      pointing at the same repository appear as one card with one row per storage location. A copy made by an
-      Rclone task is a location too. Each row lists every task using it - as backup, Rclone source, or Rclone
+      pointing at the same repository appear as one card with one entry per storage location. A copy made by an
+      Rclone task is a location too. Each entry shows its password and lists every task using it - as backup, Rclone source, or Rclone
       target - or <span class="help-label">Inactive</span> if none does. Rclone tasks that copy ordinary files
-      do not appear here.
+      do not appear here. A location marked <span class="help-label">Not read yet</span> is listed with the
+      repository it is copied from until it is read for the first time.
     </p>
     <p class="help-copy">
       Snapshot lists, sizes, and the growth chart come from Dockkeep's own cache, which is filled while jobs
@@ -466,8 +467,8 @@
     <p class="help-copy">
       A Restic repository can have several passwords, and Rclone copies them along. After a password change, the
       copy still needs the old one until the next upload. A password you removed keeps opening a copy that is
-      made without deleting sync. A card marked <span class="help-label">Password needed</span> means that a
-      repository is configured there, but no known password opens it.
+      made without deleting sync. A location marked <span class="help-label">Password needed</span> has no
+      known password that opens it.
     </p>
   </section>
 

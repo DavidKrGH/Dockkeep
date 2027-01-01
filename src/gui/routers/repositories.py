@@ -138,7 +138,7 @@ async def repository_location_snapshot_restore(
 
 @router.post("/locations/{location_id}/refresh")
 async def repository_location_refresh(
-    location_id: str, request: Request, entered: CredentialForm = None
+    location_id: str, request: Request, entered: CredentialForm = None, overview: bool = False
 ) -> Response:
     try:
         location_id = await get_services(request).backup_stats_service.refresh_location(
@@ -146,7 +146,7 @@ async def repository_location_refresh(
         )
     except ServiceError as exc:
         return redirect_or_error(request, "", exc)
-    return redirect_or_error(request, f"/repositories/locations/{location_id}/snapshots")
+    return redirect_or_error(request, _return_url(location_id, overview))
 
 
 @router.post("/unread/{token}/refresh")
@@ -161,14 +161,16 @@ async def repository_unread_location_refresh(
 
 
 @router.post("/locations/{location_id}/credentials/reset")
-async def repository_location_reset_credentials(location_id: str, request: Request) -> Response:
+async def repository_location_reset_credentials(
+    location_id: str, request: Request, overview: bool = False
+) -> Response:
     try:
         await asyncio.to_thread(
             get_services(request).repository_browser_service.reset_location_reference, location_id
         )
     except ServiceError as exc:
         return redirect_or_error(request, "", exc)
-    return redirect_or_error(request, f"/repositories/locations/{location_id}/snapshots")
+    return redirect_or_error(request, _return_url(location_id, overview))
 
 
 @router.post("/locations/{location_id}/delete")
@@ -224,3 +226,8 @@ async def repository_location_merge(
         )
         return redirect_or_error(request, "", error)
     return redirect_or_error(request, "/repositories")
+
+
+def _return_url(location_id: str, overview: bool) -> str:
+    """Return the page a form was sent from: the overview or the location."""
+    return "/repositories" if overview else f"/repositories/locations/{location_id}/snapshots"

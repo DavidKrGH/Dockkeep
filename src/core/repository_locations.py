@@ -48,12 +48,15 @@ class ConfiguredLocation:
         backups: ``(job, backup)`` pairs whose password may open the location, in
             the order they should be tried. Empty if no backup leads here; the
             location then holds ordinary files as far as the configuration knows.
+        connected: Keys of all locations linked to this one through Rclone tasks,
+            nearest first, and the source of a copy before its further copies.
     """
 
     key: str
     repository: str
     users: tuple[LocationUser, ...]
     backups: tuple[tuple[str, str], ...]
+    connected: tuple[str, ...]
 
 
 def location_key(repository: str) -> str:
@@ -86,6 +89,7 @@ def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocat
     users: dict[str, list[LocationUser]] = defaultdict(list)
     own_backups: dict[str, list[tuple[str, str]]] = defaultdict(list)
     neighbours: dict[str, set[str]] = defaultdict(set)
+    sources: dict[str, set[str]] = defaultdict(set)
 
     for job_name, job in sorted(config.jobs.items()):
         for backup_name, backup in sorted(job.backup.items()):
@@ -104,23 +108,46 @@ def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocat
             users[target_key].append(LocationUser(LocationRole.RCLONE_TARGET, job_name, task_name))
             neighbours[source_key].add(target_key)
             neighbours[target_key].add(source_key)
+            sources[target_key].add(source_key)
 
-    return {
-        key: ConfiguredLocation(
+    locations: dict[str, ConfiguredLocation] = {}
+    for key, repository in repositories.items():
+        distances = _connected_locations(key, neighbours)
+        locations[key] = ConfiguredLocation(
             key=key,
             repository=repository,
             users=tuple(users[key]),
-            backups=_password_backups(key, users[key], own_backups, neighbours),
+            backups=_password_backups(key, users[key], own_backups, distances),
+            connected=tuple(
+                sorted(
+                    distances,
+                    key=lambda other: (distances[other], other not in sources[key], other),
+                )
+            ),
         )
-        for key, repository in repositories.items()
-    }
+    return locations
+
+
+def _connected_locations(key: str, neighbours: dict[str, set[str]]) -> dict[str, int]:
+    """Return the number of Rclone tasks between a location and every one linked to it."""
+    distances = {key: 0}
+    frontier = {key}
+    distance = 0
+    while frontier:
+        distance += 1
+        frontier = {
+            neighbour for current in frontier for neighbour in neighbours.get(current, ())
+        } - distances.keys()
+        distances.update(dict.fromkeys(frontier, distance))
+    del distances[key]
+    return distances
 
 
 def _password_backups(
     key: str,
     users: list[LocationUser],
     own_backups: dict[str, list[tuple[str, str]]],
-    neighbours: dict[str, set[str]],
+    distances: dict[str, int],
 ) -> tuple[tuple[str, str], ...]:
     """Backups at this location first, then those connected through Rclone tasks.
 
@@ -128,20 +155,11 @@ def _password_backups(
     jobs, nearer ones before those reached through further Rclone tasks.
     """
     jobs = {user.job for user in users}
-    connected: list[tuple[bool, int, str, str]] = []
-    seen = {key}
-    frontier = {key}
-    distance = 0
-    while frontier:
-        frontier = {
-            neighbour for current in frontier for neighbour in neighbours.get(current, ())
-        } - seen
-        seen |= frontier
-        distance += 1
-        for other in frontier:
-            connected.extend(
-                (job not in jobs, distance, job, name) for job, name in own_backups.get(other, ())
-            )
+    connected = [
+        (job not in jobs, distance, job, name)
+        for other, distance in distances.items()
+        for job, name in own_backups.get(other, ())
+    ]
     return (
         *own_backups.get(key, ()),
         *((job, name) for _other_job, _distance, job, name in sorted(connected)),

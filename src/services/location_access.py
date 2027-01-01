@@ -7,7 +7,7 @@ whether Restic may write a lock there. Refresh, browsing, and restore all use it
 import hashlib
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -125,6 +125,7 @@ class LocationAccess:
         repository: Repository string for Restic.
         location_id: Stored ID, or None if the location was never read.
         users: Configured tasks using the location.
+        connected: Keys of locations linked through Rclone tasks, nearest first.
         job: Job name for run history and logs.
         name: Task name for run history and logs.
         candidates: Passwords in the order they are tried.
@@ -138,6 +139,7 @@ class LocationAccess:
     repository: str
     location_id: str | None
     users: tuple[LocationUser, ...]
+    connected: tuple[str, ...]
     job: str
     name: str
     candidates: tuple[PasswordCandidate, ...]
@@ -149,6 +151,11 @@ class LocationAccess:
     @property
     def is_backup_repository(self) -> bool:
         return any(user.role is LocationRole.BACKUP for user in self.users)
+
+    @property
+    def needs_password(self) -> bool:
+        """Whether the location cannot be opened before the user provides a password."""
+        return self.was_rejected or not any(item.is_usable for item in self.candidates)
 
     def backup_config(self, candidate: PasswordCandidate) -> ResolvedBackupConfig:
         """Build the config to read this location. It never enters the configuration."""
@@ -281,27 +288,21 @@ class LocationAccessService:
         A location counts as a repository if a backup leads to it or if one was
         read there before.
         """
+        return list(self.locations().values())
+
+    def locations(self, stored_keys: Iterable[str] = ()) -> dict[str, LocationAccess]:
+        """Map the readable locations and those in ``stored_keys``, keyed by location key."""
         config = self._config_service.load_active_config()
         configured = configured_locations(config)
-        return [
-            self._access(config, configured, key, None)
+        readable = [
+            key
             for key, location in configured.items()
             if location.backups or self._resolve(key) is not None
         ]
-
-    def unread_locations(self) -> list[LocationAccess]:
-        """Return configured repositories that wait for a password before a first read."""
-        return [
-            access
-            for access in self.readable_locations()
-            if access.location_id is None
-            and (access.was_rejected or not any(item.is_usable for item in access.candidates))
-        ]
-
-    def users_by_key(self) -> dict[str, tuple[LocationUser, ...]]:
-        """Return the configured tasks of every location."""
-        configured = configured_locations(self._config_service.load_active_config())
-        return {key: location.users for key, location in configured.items()}
+        return {
+            key: self._access(config, configured, key, None)
+            for key in dict.fromkeys([*readable, *stored_keys])
+        }
 
     def last_read_at(self, key: str) -> str | None:
         value = self._state(key).get("last_read_at")
@@ -372,6 +373,7 @@ class LocationAccessService:
             repository=repository,
             location_id=location_id,
             users=users,
+            connected=location.connected if location is not None else (),
             job=job,
             name=name,
             candidates=candidates,
@@ -407,6 +409,7 @@ def access_for_backup(job: str, name: str, backup: ResolvedBackupConfig) -> Loca
         repository=backup.repository,
         location_id=None,
         users=(LocationUser(LocationRole.BACKUP, job, name),),
+        connected=(),
         job=job,
         name=name,
         candidates=(PasswordCandidate(backup.credentials, f"{job}: {name}", f"{job}.{name}"),),

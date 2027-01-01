@@ -144,23 +144,13 @@ class LocationUserView(TypedDict):
     name: str
 
 
-class UnreadLocationView(TypedDict):
-    title: str
-    repository: str
-    users: list[LocationUserView]
-    credential_field: CredentialFieldView
-    read_url: str
-
-
 class RepositoriesPageView(TypedDict):
     repositories: list[dict[str, object]]
-    unread_locations: list[UnreadLocationView]
     config_error: str | None
 
 
 class RepositoryOverviewView(TypedDict):
     repositories: list[dict[str, object]]
-    unread_locations: list[UnreadLocationView]
     error: str | None
 
 
@@ -214,10 +204,9 @@ class RepositoryBrowserService:
         try:
             view = self.repository_overview_view()
         except ConfigServiceError as exc:
-            return {"repositories": [], "unread_locations": [], "config_error": exc.message}
+            return {"repositories": [], "config_error": exc.message}
         return {
             "repositories": view["repositories"],
-            "unread_locations": view["unread_locations"],
             "config_error": view.get("error"),
         }
 
@@ -600,71 +589,100 @@ class RepositoryBrowserService:
 
     def repository_overview_view(self) -> RepositoryOverviewView:
         if self._backup_artifact_store is None:
-            return {"repositories": [], "unread_locations": [], "error": None}
+            return {"repositories": [], "error": None}
 
-        users_by_key = self._location_access.users_by_key()
-        repository_views = [
-            self._repository_view(repository, users_by_key)
-            for repository in self._backup_artifact_store.list_repositories()
-        ]
-        repository_views.sort(key=lambda repository: cast(str, repository["title"]))
-
-        unread_locations: list[UnreadLocationView] = [
-            {
-                "title": Path(access.repository).name or access.repository,
-                "repository": access.repository,
-                "users": _user_views(access.users),
-                "credential_field": access.credential_field(),
-                "read_url": f"/repositories/unread/{unread_location_token(access.key)}/refresh",
-            }
-            for access in self._location_access.unread_locations()
-        ]
-        return {
-            "repositories": repository_views,
-            "unread_locations": unread_locations,
-            "error": None,
+        repositories = self._backup_artifact_store.list_repositories()
+        stored = {
+            str(location["repository_location_key"]): location
+            for repository in repositories
+            for location in cast(list[dict[str, object]], repository["locations"])
         }
+        accesses = self._location_access.locations(stored)
+        cards: dict[str, list[LocationAccess]] = {}
+        for key, access in accesses.items():
+            cards.setdefault(_card_id(access, accesses, stored), []).append(access)
+
+        views = [self._repository_view(card, stored) for card in cards.values()]
+        views.sort(key=lambda view: cast(str, view["title"]))
+        return {"repositories": views, "error": None}
 
     def _repository_view(
-        self,
-        repository: dict[str, object],
-        users_by_key: dict[str, tuple[LocationUser, ...]],
+        self, accesses: list[LocationAccess], stored: dict[str, dict[str, object]]
     ) -> dict[str, object]:
-        locations = cast(list[dict[str, object]], repository.get("locations", []))
+        """Build one card: locations in use first, those written by a backup on top."""
+        accesses = sorted(accesses, key=lambda access: access.repository)
         title = " / ".join(
-            dict.fromkeys(Path(str(location["display_repository"])).name for location in locations)
+            dict.fromkeys(Path(access.repository).name or access.repository for access in accesses)
         )
-        enriched = [
-            {
-                **location,
-                "repository_id": repository["repository_id"],
-                "delete_url": f"/repositories/locations/{location['location_id']}/delete",
-                "merge_url": f"/repositories/locations/{location['location_id']}/merge",
-                "view_url": f"/repositories/locations/{location['location_id']}/snapshots",
-            }
-            for location in locations
+        targets = [
+            {"location_id": access.location_id, "display_repository": access.repository}
+            for access in accesses
+            if access.location_id is not None
         ]
-        for location in enriched:
-            key = str(location["repository_location_key"])
-            users = users_by_key.get(key, ())
-            location["label"] = _users_label(users)
-            location["users"] = _user_views(users)
-            location["is_active"] = bool(users)
-            location["last_read_at"] = self._location_access.last_read_at(key)
-            location["merge_targets"] = [
-                {
-                    "location_id": target["location_id"],
-                    "display_repository": target["display_repository"],
-                }
-                for target in enriched
-                if target["location_id"] != location["location_id"]
-            ]
+        accesses.sort(key=lambda access: (not access.users, not access.is_backup_repository))
         return {
             "title": title,
-            "repository_id": repository["repository_id"],
-            "backend_repository_id": repository.get("backend_repository_id"),
-            "locations": enriched,
+            "locations": [
+                self._location_view(access, stored.get(access.key), targets) for access in accesses
+            ],
         }
+
+    def _location_view(
+        self,
+        access: LocationAccess,
+        stored: dict[str, object] | None,
+        targets: list[dict[str, str]],
+    ) -> dict[str, object]:
+        view: dict[str, object] = {
+            "display_repository": access.repository,
+            "label": _users_label(access.users),
+            "users": _user_views(access.users),
+            "is_active": bool(access.users),
+            "is_read": stored is not None,
+            "needs_password": access.needs_password,
+            "credential_field": access.credential_field(),
+        }
+        if stored is None:
+            token = unread_location_token(access.key)
+            return {
+                **view,
+                "element_id": token,
+                "refresh_url": f"/repositories/unread/{token}/refresh",
+            }
+        base_url = f"/repositories/locations/{access.location_id}"
+        return {
+            **view,
+            "element_id": access.location_id,
+            "location_id": access.location_id,
+            "repository_id": stored["repository_id"],
+            "last_read_at": self._location_access.last_read_at(access.key),
+            "refresh_url": f"{base_url}/refresh?overview=true",
+            "reset_url": f"{base_url}/credentials/reset?overview=true",
+            "delete_url": f"{base_url}/delete",
+            "merge_url": f"{base_url}/merge",
+            "view_url": f"{base_url}/snapshots",
+            "merge_targets": [
+                target for target in targets if target["location_id"] != access.location_id
+            ],
+        }
+
+
+def _card_id(
+    access: LocationAccess,
+    accesses: dict[str, LocationAccess],
+    stored: dict[str, dict[str, object]],
+) -> str:
+    """Name the card a location belongs to.
+
+    What was read at a location decides. Before the first read, the location goes
+    to the nearest repository its Rclone tasks lead to, or shares a card with the
+    other unread locations linked to it.
+    """
+    linked = [key for key in (access.key, *access.connected) if key in accesses]
+    for key in linked:
+        if key in stored:
+            return f"repository:{stored[key]['repository_id']}"
+    return f"unread:{min(linked)}"
 
 
 async def _run_restic_ls(

@@ -118,7 +118,7 @@ def test_repository_browser_overview_returns_empty_without_store(tmp_path: Path)
 
     overview = service.repository_overview_view()
 
-    assert overview == {"repositories": [], "unread_locations": [], "error": None}
+    assert overview == {"repositories": [], "error": None}
 
 
 def test_repository_browser_location_browse_lists_direct_children(tmp_path: Path) -> None:

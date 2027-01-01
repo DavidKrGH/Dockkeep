@@ -187,6 +187,46 @@ def test_refresh_reads_each_location_once_and_keeps_states_apart(world: World) -
     assert page.count("repository-summary-title") == 1
 
 
+def test_unread_locations_share_one_card_without_a_database(world: World) -> None:
+    page = world.client.get("/repositories").text
+    assert page.count("repository-summary-title") == 1
+    assert "2 locations" in page
+    assert page.count("Not read yet") == 2
+    assert "Password needed" not in page
+    assert "Dav:/Media" not in page
+    assert SECRET not in page
+
+    urls = re.findall(r'hx-post="(/repositories/unread/\w+/refresh)"', page)
+    for url in dict.fromkeys(urls):
+        assert world.post(url).headers["HX-Redirect"] == "/repositories"
+    assert world.snapshots() == ["a"]
+    assert "Not read yet" not in world.client.get("/repositories").text
+
+
+def test_read_repository_id_decides_the_card(world: World) -> None:
+    world.restic.repos[OFFSITE].repository_id = "another-id"
+    world.refresh_page()
+
+    page = world.client.get("/repositories").text
+    assert page.count("repository-summary-title") == 2
+
+
+def test_forms_on_the_overview_return_to_it(world: World) -> None:
+    world.refresh_page()
+    page = world.client.get("/repositories").text
+    assert f'hx-post="{world.url()}/refresh?overview=true"' in page
+    entry = _entry("password_file", _password_file(world))
+    refreshed = world.post(f"{world.url()}/refresh?overview=true", **entry)
+    assert refreshed.headers["HX-Redirect"] == "/repositories"
+
+    page = world.client.get("/repositories").text
+    assert "set for this location" in page
+    assert f'hx-post="{world.url()}/credentials/reset?overview=true"' in page
+    reset = world.post(f"{world.url()}/credentials/reset?overview=true")
+    assert reset.headers["HX-Redirect"] == "/repositories"
+    assert "set for this location" not in world.client.get("/repositories").text
+
+
 def test_last_read_is_shown_for_copies_only(world: World) -> None:
     world.refresh_page()
 
@@ -324,6 +364,8 @@ def test_unread_location_asks_for_a_password_and_joins_its_repository(world: Wor
     world.refresh_page()
     page = world.client.get("/repositories").text
     assert "Password needed" in page
+    # Der Ort steht schon vor dem ersten Lesen bei seinem Original.
+    assert page.count("repository-summary-title") == 1
     match = re.search(r'action="(/repositories/unread/\w+/refresh)"', page)
     assert match is not None
 
@@ -334,7 +376,9 @@ def test_unread_location_asks_for_a_password_and_joins_its_repository(world: Wor
     assert right.headers["HX-Redirect"] == "/repositories"
 
     page = world.client.get("/repositories").text
-    assert "Password needed" not in page
+    assert "Not read yet" not in page
+    # Das eingetippte Passwort wird nicht gemerkt, bekannt ist also weiterhin keines.
+    assert "Password needed" in page
     assert page.count("repository-summary-title") == 1
     unknown = world.post(f"/repositories/unread/{'0' * 32}/refresh")
     assert "not part of the configuration" in unknown.text
