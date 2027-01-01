@@ -6,7 +6,9 @@ password was tried where and whether a lock could have been written.
 """
 
 import asyncio
+import errno
 import json
+import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -577,6 +579,52 @@ def test_missing_password_file_is_named_if_nothing_else_is_known(world: World) -
     assert message in world.post(f"{world.url()}/refresh").text
     page = world.client.get("/repositories").text
     assert "Password needed" in page and message in page
+
+
+def _deny_access(monkeypatch: pytest.MonkeyPatch, denied: str, *, directory: bool) -> None:
+    """Act as a user without rights on a file, or on the directory holding it.
+
+    Patched instead of ``chmod``, which has no effect on tests running as root.
+    """
+    real_stat, real_access = os.stat, os.access
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if directory and str(path) == denied:
+            raise PermissionError(errno.EACCES, "Permission denied", denied)
+        return real_stat(path, *args, **kwargs)
+
+    def access(path: Any, *args: Any, **kwargs: Any) -> bool:
+        return str(path) != denied and real_access(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(os, "access", access)
+
+
+@pytest.mark.parametrize("directory", [True, False])
+def test_unreadable_password_file_is_reported(
+    world: World, monkeypatch: pytest.MonkeyPatch, directory: bool
+) -> None:
+    world.refresh_page()
+    path = _password_file(world)
+    _deny_access(monkeypatch, path, directory=directory)
+
+    response = world.post(f"{world.url()}/refresh", **_entry("password_file", path))
+
+    assert "is not readable" in response.text
+    assert "HX-Redirect" not in response.headers
+
+
+@pytest.mark.parametrize("directory", [True, False])
+def test_remembered_password_file_that_became_unreadable_is_skipped(
+    world: World, monkeypatch: pytest.MonkeyPatch, directory: bool
+) -> None:
+    world.refresh_page()
+    path = _password_file(world)
+    world.post(f"{world.url()}/refresh", **_entry("password_file", path))
+    _deny_access(monkeypatch, path, directory=directory)
+
+    assert "from App: Main" in world.client.get("/repositories").text
+    assert "HX-Redirect" in world.post(f"{world.url()}/refresh").headers
 
 
 def test_known_copy_stays_readable_after_its_backup_left_the_configuration(world: World) -> None:

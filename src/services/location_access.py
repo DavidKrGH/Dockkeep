@@ -104,13 +104,13 @@ class PasswordCandidate:
     def is_usable(self) -> bool:
         """Whether there is a password to try.
 
-        Restic reports a missing password file like any other failure, not as a
-        wrong password, so such a candidate would keep the next one from being tried.
+        Restic reports a missing or unreadable password file like any other failure,
+        not as a wrong password, so such a candidate would keep the next one from being tried.
         """
         if self.credentials.password is not None:
             return True
         password_file = self.credentials.password_file
-        return password_file is not None and Path(password_file).is_file()
+        return password_file is not None and _is_readable_file(password_file)
 
 
 class CredentialFieldView(TypedDict):
@@ -509,16 +509,26 @@ def _env_credentials(name: str, *, required: bool) -> ResolvedCredentials:
 
 
 def _file_credentials(value: str) -> ResolvedCredentials:
-    path = Path(value)
-    if not path.is_absolute():
+    if not Path(value).is_absolute():
         raise ServiceError(
             "invalid_parameter", f"password_file {value!r} must be an absolute path", 400
         )
-    if not path.is_file():
+    if not _is_readable_file(value):
         raise ServiceError(
-            "invalid_parameter", f"password_file {value!r} does not exist or is not a file", 400
+            "invalid_parameter",
+            f"password_file {value!r} does not exist, is not a file, or is not readable "
+            "for Dockkeep",
+            400,
         )
     return ResolvedCredentials(password_file=value)
+
+
+def _is_readable_file(path: str) -> bool:
+    """Whether Dockkeep can read the file; False also if its directory is not accessible.
+
+    ``Path.is_file()`` raises PermissionError in the latter case.
+    """
+    return os.path.isfile(path) and os.access(path, os.R_OK)
 
 
 def _missing_password_message(candidates: tuple[PasswordCandidate, ...]) -> str:
@@ -532,7 +542,9 @@ def _missing_password_message(candidates: tuple[PasswordCandidate, ...]) -> str:
             f"Environment variable {', '.join(names)} is not set. Set it for the container"
         )
     if files:
-        problems.append(f"Password file {', '.join(files)} does not exist. Restore it")
+        problems.append(
+            f"Password file {', '.join(files)} does not exist or is not readable. Fix that"
+        )
     if problems:
         return f"{'. '.join(problems)}, or enter the password for this location."
     return (
