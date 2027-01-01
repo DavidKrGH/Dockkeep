@@ -600,7 +600,7 @@ class RepositoryBrowserService:
         accesses = self._location_access.locations(stored)
         cards: dict[str, list[LocationAccess]] = {}
         for key, access in accesses.items():
-            cards.setdefault(_card_id(access, accesses, stored), []).append(access)
+            cards.setdefault(_card_id(access, stored), []).append(access)
 
         views = [self._repository_view(card, stored) for card in cards.values()]
         views.sort(key=lambda view: cast(str, view["title"]))
@@ -667,22 +667,16 @@ class RepositoryBrowserService:
         }
 
 
-def _card_id(
-    access: LocationAccess,
-    accesses: dict[str, LocationAccess],
-    stored: dict[str, dict[str, object]],
-) -> str:
+def _card_id(access: LocationAccess, stored: dict[str, dict[str, object]]) -> str:
     """Name the card a location belongs to.
 
-    What was read at a location decides. Before the first read, the location goes
-    to the nearest repository its Rclone tasks lead to, or shares a card with the
-    other unread locations linked to it.
+    Only the repository ID read at a location decides. Before the first read it
+    is unknown which repository the location holds, so it gets a card of its own.
     """
-    linked = [key for key in (access.key, *access.connected) if key in accesses]
-    for key in linked:
-        if key in stored:
-            return f"repository:{stored[key]['repository_id']}"
-    return f"unread:{min(linked)}"
+    location = stored.get(access.key)
+    if location is None:
+        return f"unread:{access.key}"
+    return f"repository:{location['repository_id']}"
 
 
 async def _run_restic_ls(

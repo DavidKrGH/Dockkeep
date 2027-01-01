@@ -48,15 +48,12 @@ class ConfiguredLocation:
         backups: ``(job, backup)`` pairs whose password may open the location, in
             the order they should be tried. Empty if no backup leads here; the
             location then holds ordinary files as far as the configuration knows.
-        connected: Keys of all locations linked to this one through Rclone tasks,
-            nearest first, and the source of a copy before its further copies.
     """
 
     key: str
     repository: str
     users: tuple[LocationUser, ...]
     backups: tuple[tuple[str, str], ...]
-    connected: tuple[str, ...]
 
 
 def location_key(repository: str) -> str:
@@ -89,7 +86,6 @@ def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocat
     users: dict[str, list[LocationUser]] = defaultdict(list)
     own_backups: dict[str, list[tuple[str, str]]] = defaultdict(list)
     neighbours: dict[str, set[str]] = defaultdict(set)
-    sources: dict[str, set[str]] = defaultdict(set)
 
     for job_name, job in sorted(config.jobs.items()):
         for backup_name, backup in sorted(job.backup.items()):
@@ -108,7 +104,6 @@ def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocat
             users[target_key].append(LocationUser(LocationRole.RCLONE_TARGET, job_name, task_name))
             neighbours[source_key].add(target_key)
             neighbours[target_key].add(source_key)
-            sources[target_key].add(source_key)
 
     locations: dict[str, ConfiguredLocation] = {}
     for key, repository in repositories.items():
@@ -118,12 +113,6 @@ def configured_locations(config: ResolvedAppConfig) -> dict[str, ConfiguredLocat
             repository=repository,
             users=tuple(users[key]),
             backups=_password_backups(key, users[key], own_backups, distances),
-            connected=tuple(
-                sorted(
-                    distances,
-                    key=lambda other: (distances[other], other not in sources[key], other),
-                )
-            ),
         )
     return locations
 

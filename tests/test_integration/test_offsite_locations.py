@@ -187,10 +187,9 @@ def test_refresh_reads_each_location_once_and_keeps_states_apart(world: World) -
     assert page.count("repository-summary-title") == 1
 
 
-def test_unread_locations_share_one_card_without_a_database(world: World) -> None:
+def test_unread_locations_have_their_own_card_until_they_are_read(world: World) -> None:
     page = world.client.get("/repositories").text
-    assert page.count("repository-summary-title") == 1
-    assert "2 locations" in page
+    assert page.count("repository-summary-title") == 2
     assert page.count("Not read yet") == 2
     assert "Password needed" not in page
     assert "Dav:/Media" not in page
@@ -200,7 +199,9 @@ def test_unread_locations_share_one_card_without_a_database(world: World) -> Non
     for url in dict.fromkeys(urls):
         assert world.post(url).headers["HX-Redirect"] == "/repositories"
     assert world.snapshots() == ["a"]
-    assert "Not read yet" not in world.client.get("/repositories").text
+    page = world.client.get("/repositories").text
+    assert "Not read yet" not in page
+    assert page.count("repository-summary-title") == 1
 
 
 def test_read_repository_id_decides_the_card(world: World) -> None:
@@ -364,8 +365,8 @@ def test_unread_location_asks_for_a_password_and_joins_its_repository(world: Wor
     world.refresh_page()
     page = world.client.get("/repositories").text
     assert "Password needed" in page
-    # Der Ort steht schon vor dem ersten Lesen bei seinem Original.
-    assert page.count("repository-summary-title") == 1
+    # Was dort liegt, ist noch unbekannt. Eine Aufgabe allein ordnet den Ort nicht zu.
+    assert page.count("repository-summary-title") == 2
     match = re.search(r'action="(/repositories/unread/\w+/refresh)"', page)
     assert match is not None
 

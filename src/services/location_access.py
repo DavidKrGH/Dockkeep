@@ -133,7 +133,6 @@ class LocationAccess:
         repository: Repository string for Restic.
         location_id: Stored ID, or None if the location was never read.
         users: Configured tasks using the location.
-        connected: Keys of locations linked through Rclone tasks, nearest first.
         job: Job name for run history and logs.
         name: Task name for run history and logs.
         candidates: Passwords in the order they are tried.
@@ -147,7 +146,6 @@ class LocationAccess:
     repository: str
     location_id: str | None
     users: tuple[LocationUser, ...]
-    connected: tuple[str, ...]
     job: str
     name: str
     candidates: tuple[PasswordCandidate, ...]
@@ -381,7 +379,6 @@ class LocationAccessService:
             repository=repository,
             location_id=location_id,
             users=users,
-            connected=location.connected if location is not None else (),
             job=job,
             name=name,
             candidates=candidates,
@@ -417,7 +414,6 @@ def access_for_backup(job: str, name: str, backup: ResolvedBackupConfig) -> Loca
         repository=backup.repository,
         location_id=None,
         users=(LocationUser(LocationRole.BACKUP, job, name),),
-        connected=(),
         job=job,
         name=name,
         candidates=(PasswordCandidate(backup.credentials, f"{job}: {name}", f"{job}.{name}"),),

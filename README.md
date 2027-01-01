@@ -772,7 +772,7 @@ on the first failure.
 ### Off-site copies on the Repositories page
 
 A copy made by an Rclone task is a complete Restic repository, so the UI treats it
-as one. The Repositories page lists it in the same card as the original, whichever
+as one. The Repositories page lists it in the same card as the original once it was read, whichever
 jobs use the two, and shows for every location which tasks use it as backup,
 Rclone source, or Rclone target. Tasks that copy ordinary files do not appear.
 
@@ -802,7 +802,8 @@ Limits:
   to its source or target, unless the location was read before.
 - A task's `extra_rclone_args` are not used for reading.
 - Until a location was read for the first time, it is marked *Not read yet* and
-  listed with the repository it is copied from. If reading fails, the reason is in
+  has a card of its own, because only reading shows which repository it holds.
+  After that it joins the card of that repository. If reading fails, the reason is in
   the log. If no known password fits, the location is marked *Password needed*.
 - The protection that refuses a sync from a missing repository still only looks at
   backups in the same job.
