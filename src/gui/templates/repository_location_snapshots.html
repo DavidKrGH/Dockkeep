@@ -32,9 +32,9 @@
       hx-disabled-elt="find button[type=submit]">
   <div class="credential-panel-info">
     {{ location_users(users) }}
-    <span class="credential-panel-note">
-      {% if last_read_at %}Last read: {{ last_read_at | format_datetime }}{% else %}Not read yet{% endif %}
-    </span>
+    {% if last_read_at %}
+    <span class="credential-panel-note">Last read: {{ last_read_at | format_datetime }}</span>
+    {% endif %}
   </div>
   {% call credential_field(credential_field_data, reset_url) %}
   <button type="submit" class="btn btn-secondary btn-sm" title="Reads the snapshot list from this location">

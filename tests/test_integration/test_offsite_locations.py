@@ -187,6 +187,32 @@ def test_refresh_reads_each_location_once_and_keeps_states_apart(world: World) -
     assert page.count("repository-summary-title") == 1
 
 
+def test_last_read_is_shown_for_copies_only(world: World) -> None:
+    world.refresh_page()
+
+    assert "Last read:" in world.client.get(f"{world.url()}/snapshots").text
+    local = world.client.get(f"{world.url('local:/backups/App')}/snapshots").text
+    assert "Last read:" not in local
+    assert "Not read yet" not in local
+
+
+def test_reset_button_does_not_inherit_the_disabled_element_of_its_form(world: World) -> None:
+    """HTMX aborts the request if the inherited selector matches nothing in the button."""
+    world.refresh_page()
+    world.post(f"{world.url()}/refresh", **_entry("password_file", _password_file(world)))
+
+    page = world.client.get(f"{world.url()}/snapshots").text
+    button = re.search(r'<button[^>]*/credentials/reset"[^>]*>', page)
+    assert button is not None
+    assert 'hx-disabled-elt="this"' in button[0]
+
+
+def _password_file(world: World) -> str:
+    path = world.root / "pw"
+    path.write_text(SECRET, encoding="utf-8")
+    return str(path)
+
+
 def test_offsite_commands_never_lock_and_have_their_own_time_limits(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
