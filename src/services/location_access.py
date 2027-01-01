@@ -102,7 +102,15 @@ class PasswordCandidate:
 
     @property
     def is_usable(self) -> bool:
-        return self.credentials.password is not None or self.credentials.password_file is not None
+        """Whether there is a password to try.
+
+        Restic reports a missing password file like any other failure, not as a
+        wrong password, so such a candidate would keep the next one from being tried.
+        """
+        if self.credentials.password is not None:
+            return True
+        password_file = self.credentials.password_file
+        return password_file is not None and Path(password_file).is_file()
 
 
 class CredentialFieldView(TypedDict):
@@ -519,11 +527,18 @@ def _file_credentials(value: str) -> ResolvedCredentials:
 
 def _missing_password_message(candidates: tuple[PasswordCandidate, ...]) -> str:
     names = [item.credentials.password_env for item in candidates if item.credentials.password_env]
+    files = [
+        item.credentials.password_file for item in candidates if item.credentials.password_file
+    ]
+    problems = []
     if names:
-        return (
-            f"Environment variable {', '.join(names)} is not set. Set it for the container, "
-            "or enter the password for this location."
+        problems.append(
+            f"Environment variable {', '.join(names)} is not set. Set it for the container"
         )
+    if files:
+        problems.append(f"Password file {', '.join(files)} does not exist. Restore it")
+    if problems:
+        return f"{'. '.join(problems)}, or enter the password for this location."
     return (
         "No configured backup provides a password for this location. "
         "Enter the password for this location."

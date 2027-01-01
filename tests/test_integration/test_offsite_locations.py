@@ -549,6 +549,35 @@ def test_missing_variable_is_named_and_asks_for_a_password(
     assert "Environment variable NOT_SET is not set" in page
 
 
+def test_missing_password_file_does_not_block_the_password_of_the_job(world: World) -> None:
+    world.refresh_page()
+    path = Path(_password_file(world))
+    world.post(f"{world.url()}/refresh", **_entry("password_file", str(path)))
+    path.unlink()
+    world.restic.calls.clear()
+
+    base = f"{world.url()}/snapshots/aaaaaaaa"
+    restore = {"location_id": world.url().rsplit("/", 1)[1], "snapshot_id": "aaaaaaaa"}
+    assert "found.txt" in world.post(f"{base}/browse?path=/").text
+    assert "restored" in world.post("/restore/preview", **restore).text
+    assert "HX-Redirect" in world.post(f"{world.url()}/refresh").headers
+    assert {env["RESTIC_PASSWORD"] for _argv, env, _t in world.restic.calls} == {SECRET}
+    assert "From App: Main." in world.client.get(f"{world.url()}/snapshots").text
+
+
+def test_missing_password_file_is_named_if_nothing_else_is_known(world: World) -> None:
+    world.refresh_page()
+    path = Path(_password_file(world))
+    world.post(f"{world.url()}/refresh", **_entry("password_file", str(path)))
+    path.unlink()
+    world.configure('[jobs.App.rclone.Main]\nsource = "/backups/App"\ntarget = "Dav:/R/App"\n')
+
+    message = f"Password file {path} does not exist"
+    assert message in world.post(f"{world.url()}/refresh").text
+    page = world.client.get("/repositories").text
+    assert "Password needed" in page and message in page
+
+
 def test_known_copy_stays_readable_after_its_backup_left_the_configuration(world: World) -> None:
     world.refresh_page()
     world.configure('[jobs.App.rclone.Main]\nsource = "/backups/App"\ntarget = "Dav:/R/App"\n')
